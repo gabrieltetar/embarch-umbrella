@@ -35,7 +35,7 @@ human ------CLI------> embarch-api ----------------^
 
 ## Building
 
-**This repo does not build on its own.** Three sibling repos must be cloned into the
+**This repo does not build on its own.** Four sibling repos must be cloned into the
 same parent directory, because they are depended on by relative path:
 
 | Sibling | Why |
@@ -43,12 +43,14 @@ same parent directory, because they are depended on by relative path:
 | [`embarch-topology`](https://github.com/gabrieltetar/embarch-topology) | the board registry |
 | [`embarch-study-designer`](https://github.com/gabrieltetar/embarch-study-designer) | the shared study/registry type model |
 | [`embarch-api`](https://github.com/gabrieltetar/embarch-api) | **not for itself** — for `crates/embarch-core-client`, which lives inside that repo |
+| [`embarch-core`](https://github.com/gabrieltetar/embarch-core) | **not for itself** — `embarch-api`'s `crates/embarch-core-client` path-depends on `embarch-core/crates/embarch-core-wire` |
 
-That third one is the trap: nothing in this repo's dependency list reads like
-"`embarch-api`", so a reader checking which siblings are needed will usually miss it.
+The last two are the trap: nothing in this repo's dependency list reads like
+"`embarch-api`" or "`embarch-core`", so a reader checking which siblings are needed will
+usually miss them.
 
 So the layout cargo expects is `<parent>/embarch-umbrella`, `<parent>/embarch-topology`,
-`<parent>/embarch-study-designer`, `<parent>/embarch-api`. Clone this repo on its own and
+`<parent>/embarch-study-designer`, `<parent>/embarch-api`, `<parent>/embarch-core`. Clone this repo on its own and
 `cargo build` fails with `failed to read ../embarch-topology/Cargo.toml` — an error naming
 a path outside this repo, which means nothing more than "the sibling is not there".
 
