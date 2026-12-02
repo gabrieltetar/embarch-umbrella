@@ -477,6 +477,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "embarch-firmware-build"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "embarch-core-client",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tokio",
+ "toml",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "embarch-study-designer"
 version = "0.1.0"
 dependencies = [
@@ -504,6 +519,7 @@ dependencies = [
  "anyhow",
  "clap",
  "embarch-core-client",
+ "embarch-firmware-build",
  "embarch-study-designer",
  "embarch-topology",
  "reqwest",

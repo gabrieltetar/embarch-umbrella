@@ -1469,7 +1469,7 @@ fn check_artifact_paths(projects: &[ProjectConfig]) -> Check {
             continue;
         }
 
-        let Some(resolved) = p.resolved_artifact_path() else {
+        let Some(resolved) = config::artifact_path_under_build_dir(p) else {
             notes.push(format!("{}: no artifact_path configured", p.name));
             worst = Status::Fail;
             continue;
@@ -2940,7 +2940,7 @@ fn judge_growth(
             static_projects += 1;
             continue;
         }
-        match project.resolved_build_dir_root() {
+        match config::resolved_build_dir_root(project) {
             None => parts.push(format!(
                 "{}: zephyr-west with no build_dir_root in config, so nothing to count",
                 project.name
@@ -4868,7 +4868,7 @@ mod tests {
     #[test]
     fn a_zephyr_west_project_warns_when_embarch_api_is_not_located() {
         let mut p = sample_project("fw", "nRF54L15_M33");
-        p.discovery = config::Discovery::ZephyrWest;
+        p.discovery = embarch_firmware_build::config::Discovery::ZephyrWest;
         p.chip = None;
         let c = check_chip(&[p], None, None);
         assert_eq!(c.status, Status::Warn);
@@ -5626,21 +5626,14 @@ mod tests {
         assert!(c.detail.starts_with("skipped —"), "{}", c.detail);
     }
 
+    fn project_from_toml(body: &str) -> ProjectConfig {
+        toml::from_str(body).unwrap()
+    }
+
     fn sample_project(name: &str, chip: &str) -> ProjectConfig {
-        ProjectConfig {
-            name: name.to_string(),
-            source_path: PathBuf::from("/repo"),
-            discovery: config::Discovery::Static,
-            build_cwd: None,
-            build_command: Some(vec!["west".to_string(), "build".to_string()]),
-            artifact_path: Some(PathBuf::from("build/zephyr/zephyr.hex")),
-            chip: Some(chip.to_string()),
-            flash_format: "hex".to_string(),
-            west_binary: None,
-            build_dir_root: None,
-            retired_targets: Vec::new(),
-            retired_soc_chip_overrides: None,
-        }
+        project_from_toml(&format!(
+            "name = {name:?}\nsource_path = \"/repo\"\nbuild_command = [\"west\", \"build\"]\nartifact_path = \"build/zephyr/zephyr.hex\"\nchip = {chip:?}\nflash_format = \"hex\"\n"
+        ))
     }
 
     // ---- check 16 -----------------------------------------------------------
@@ -5650,20 +5643,11 @@ mod tests {
     // `--prune` is deliberately not built (decision 26's amendment).
 
     fn zephyr_west_project(name: &str, source: &Path, build_dir_root: Option<&str>) -> ProjectConfig {
-        ProjectConfig {
-            name: name.to_string(),
-            source_path: source.to_path_buf(),
-            discovery: config::Discovery::ZephyrWest,
-            build_cwd: None,
-            build_command: None,
-            artifact_path: None,
-            chip: None,
-            flash_format: "hex".to_string(),
-            west_binary: Some(PathBuf::from("west")),
-            build_dir_root: build_dir_root.map(PathBuf::from),
-            retired_targets: Vec::new(),
-            retired_soc_chip_overrides: None,
-        }
+        let root = build_dir_root.map(|r| format!("build_dir_root = {r:?}\n")).unwrap_or_default();
+        project_from_toml(&format!(
+            "name = {name:?}\nsource_path = {:?}\ndiscovery = \"zephyr-west\"\nwest_binary = \"west\"\nflash_format = \"hex\"\n{root}",
+            source.to_str().unwrap()
+        ))
     }
 
     #[test]
@@ -5772,7 +5756,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("embarch/build/a")).unwrap();
         let project = zephyr_west_project("fw", dir.path(), Some("embarch/build"));
         assert_eq!(
-            project.resolved_build_dir_root(),
+            config::resolved_build_dir_root(&project),
             Some(dir.path().join("embarch").join("build"))
         );
         let c = judge_growth(None, "", std::slice::from_ref(&project));

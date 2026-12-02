@@ -46,6 +46,7 @@ embarch-study-designer = { path = "../embarch-study-designer" }
 # `serialport` stay absent (verified via `cargo tree`), so this file's
 # "deliberately absent" comment above stays true.
 embarch-core-client = { path = "../embarch-api/crates/embarch-core-client" }
+embarch-firmware-build = { path = "../embarch-api/crates/embarch-firmware-build" }
 # rustls rather than native-tls, matching embarch-api: no system OpenSSL
 # dependency, so this stays trivially buildable wherever Core happens to run.
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls"] }
