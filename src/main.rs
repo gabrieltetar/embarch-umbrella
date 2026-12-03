@@ -23,6 +23,7 @@ mod fingerprints;
 mod install_core_linux;
 mod install_core_win;
 mod locate;
+mod revoke_grant;
 mod manifest;
 mod setup;
 mod state;
@@ -114,6 +115,20 @@ enum Command {
         /// elevated install changes it.
         #[arg(long)]
         agent_in_container: bool,
+    },
+    /// Remove the start-and-stop grant `install-core --agent-in-container`
+    /// installed and clear its record, so start and stop need elevation
+    /// again (decision 77). Elevated: Windows asks for it; Linux runs it as
+    /// root.
+    RevokeGrant {
+        /// Print the plan and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Core's data folder, where `installed-release.json` lives.
+        /// Defaults to this machine's.
+        #[arg(long, value_name = "DIR")]
+        data_dir: Option<PathBuf>,
     },
     /// Rewrite every `core-fingerprint` copy (each registered repo's
     /// `embarch/`, each container definition folder) from the one Core's
@@ -343,6 +358,7 @@ async fn main() {
             )
             .await
         }
+        Command::RevokeGrant { dry_run, data_dir } => revoke_grant::run(data_dir, dry_run),
         Command::Fingerprints { refresh } => fingerprints::run(refresh),
         Command::Init { uninstall, dry_run, container, runtime } => {
             let runtime = container.then(|| if runtime == "podman" { agent::Runtime::Podman } else { agent::Runtime::Docker });

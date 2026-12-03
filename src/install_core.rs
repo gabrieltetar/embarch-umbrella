@@ -325,6 +325,19 @@ pub fn read_record(data_dir: &Path) -> Result<Option<InstalledRelease>, InstallC
     }
 }
 
+pub fn clear_statement(data_dir: &Path) -> Result<bool, InstallCoreError> {
+    let Some(mut record) = read_record(data_dir)? else {
+        return Ok(false);
+    };
+    if !record.agent_in_container && record.agent_in_container_at.is_none() {
+        return Ok(false);
+    }
+    record.agent_in_container = false;
+    record.agent_in_container_at = None;
+    write_record(data_dir, &record)?;
+    Ok(true)
+}
+
 /// Write the record by temp file and rename, so a reader never sees half of it.
 fn write_record(data_dir: &Path, record: &InstalledRelease) -> Result<(), InstallCoreError> {
     let path = data_dir.join(RECORD_FILE);
@@ -849,6 +862,27 @@ mod tests {
         // Stating it again moves the date.
         let r = install_core_elevated(&release("1.4.0"), &data, false, true, &ok("1.4.0"), at(2_000_000_000)).unwrap();
         assert_eq!(r.agent_in_container_at.as_deref(), Some("2033-05-18T03:33:20Z"));
+    }
+
+    #[test]
+    fn clearing_the_statement_forgets_it_and_leaves_the_rest_of_the_record() {
+        let d = tmp("clear");
+        let r = install_core_elevated(&release("1.2.3"), &d, false, true, &ok("1.2.3"), at(1_000_000_000)).unwrap();
+        assert!(r.agent_in_container);
+        assert!(clear_statement(&d).unwrap());
+        let after = read_record(&d).unwrap().unwrap();
+        assert!(!after.agent_in_container);
+        assert_eq!(after.agent_in_container_at, None);
+        assert_eq!(after.suite_version, r.suite_version);
+        assert_eq!(after.staging, r.staging);
+        assert!(!clear_statement(&d).unwrap());
+    }
+
+    #[test]
+    fn clearing_with_no_record_changes_nothing() {
+        let d = tmp("clear-none");
+        assert!(!clear_statement(&d).unwrap());
+        assert!(!d.join(RECORD_FILE).exists());
     }
 
     #[test]
