@@ -760,6 +760,15 @@ pub async fn down(cancel_run: bool) -> i32 {
         return 1;
     }
 
+    let stated = crate::container_statement::read_here();
+    if !crate::container_statement::stop_unelevated(&stated, crate::container_statement::already_elevated()) {
+        eprintln!(
+            "Core holds no container statement, so stopping it needs elevation:\n  sudo \"{}\" stop",
+            core.path.display()
+        );
+        return 1;
+    }
+
     match run(&core.path, &["stop"]) {
         Ok(true) => {
             println!("embarch-core service stopped.");

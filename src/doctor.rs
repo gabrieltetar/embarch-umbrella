@@ -3560,9 +3560,17 @@ pub async fn doctor(json: bool, config_flag: Option<&Path>) -> i32 {
 
     let check19 = check_log_tail(&core_probe, &check3, &check4, config.as_ref()).await;
 
+    let check20 = check_container_statement(
+        recorded_grant(),
+        &match api.as_ref() {
+            Some(a) => crate::container_statement::read_with(&a.path),
+            None => crate::container_statement::Stated::Unreadable("embarch-api was not found".to_string()),
+        },
+    );
+
     let checks = vec![
         check1, check2, check3, check4, check5, check6, check7, check8, check9, check10, check11, check12,
-        check13, check14, check15, check16, check17, check18, check19,
+        check13, check14, check15, check16, check17, check18, check19, check20,
     ];
 
     let any_fail = checks.iter().any(|c| c.status == Status::Fail);
@@ -3577,6 +3585,25 @@ pub async fn doctor(json: bool, config_flag: Option<&Path>) -> i32 {
         1
     } else {
         0
+    }
+}
+
+// ---- check 20: the container statement and the grant -------------------------
+
+const CHECK_20_NUMBER: u8 = 20;
+
+fn recorded_grant() -> bool {
+    setup::data_dir_for(TopologyClass::Local)
+        .and_then(|d| crate::install_core::read_record(&d).ok().flatten())
+        .is_some_and(|r| r.agent_in_container)
+}
+
+fn check_container_statement(grant: bool, stated: &crate::container_statement::Stated) -> Check {
+    let (status, code, detail, fix) = crate::container_statement::judge(grant, stated);
+    let c = with_code(check(CHECK_20_NUMBER, crate::container_statement::CHECK_NAME, status, detail), code);
+    match fix {
+        Some(f) => with_fix(c, f),
+        None => c,
     }
 }
 

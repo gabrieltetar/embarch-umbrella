@@ -56,6 +56,7 @@ pub struct WinInputs {
     pub log: String,
     /// `--agent-in-container`: add the start-and-stop grant (decision 72).
     pub agent_in_container: bool,
+    pub statement_api: Option<String>,
     pub copy_dirs: Vec<String>,
 }
 
@@ -116,6 +117,11 @@ impl WinInputs {
         for p in [&self.program_files, &self.data_dir, &self.staged_exe, &self.log] {
             if p.contains('\'') || p.contains('\n') {
                 return Err(format!("path {p:?} holds a quote or a newline"));
+            }
+        }
+        if let Some(api) = &self.statement_api {
+            if api.contains('\'') || api.contains('\n') {
+                return Err(format!("path {api:?} holds a quote or a newline"));
             }
         }
         for d in &self.copy_dirs {
@@ -382,6 +388,18 @@ pub fn step_grant(i: &WinInputs) -> String {
     )
 }
 
+pub fn step_statement(i: &WinInputs) -> String {
+    let cmd = crate::container_statement::STATEMENT_ARGS.join(" ");
+    match &i.statement_api {
+        Some(api) => format!(
+            "  $step = '8 statement'\n\
+             \x20 $said = 'yes' | & '{api}' {cmd} 2>&1\n\
+             \x20 if ($LASTEXITCODE -eq 0) {{ Say 'STEP 8 OK statement' }} else {{ Say 'STEP 8 NOTE statement not recorded; run: embarch-api {cmd}' }}\n"
+        ),
+        None => format!("  Say 'STEP 8 NOTE statement not recorded, embarch-api not found; run: embarch-api {cmd}'\n"),
+    }
+}
+
 /// The whole script, in step order.
 pub fn build_script(i: &WinInputs) -> String {
     let mut s = header(&i.log);
@@ -394,6 +412,7 @@ pub fn build_script(i: &WinInputs) -> String {
     s += &step_start_and_fingerprint(i);
     if i.agent_in_container {
         s += &step_grant(i);
+        s += &step_statement(i);
     }
     s += FOOTER;
     s
@@ -591,6 +610,7 @@ mod tests {
             bind: "127.0.0.1".into(),
             log: r"C:\Users\e\AppData\Local\Temp\embarch-install-core.log".into(),
             agent_in_container: false,
+            statement_api: None,
             copy_dirs: vec![],
         }
     }
@@ -710,6 +730,17 @@ mod tests {
         i.data_dir = "C:\\it's".into();
         assert!(i.validate().is_err());
         assert!(inputs().validate().is_ok());
+    }
+
+    #[test]
+    fn the_statement_step_is_written_only_with_the_flag() {
+        let with = WinInputs { statement_api: Some(r"C:\bin\embarch-api.exe".into()), ..with_grant() };
+        let s = build_script(&with);
+        assert!(s.contains(r"'yes' | & 'C:\bin\embarch-api.exe' person statement --container yes"));
+        assert!(s.contains("STEP 8 OK statement"));
+        let without = WinInputs { statement_api: Some(r"C:\bin\embarch-api.exe".into()), ..inputs() };
+        assert!(!build_script(&without).contains("person statement"));
+        assert!(!build_script(&without).contains("STEP 8"));
     }
 
     fn with_copies() -> WinInputs {

@@ -29,6 +29,7 @@ pub fn refresh_windows<H: crate::install_core_win::Host>(
         bind: "127.0.0.1".to_string(),
         log: log.to_string(),
         agent_in_container: false,
+        statement_api: None,
         copy_dirs: dirs.to_vec(),
     };
     crate::install_core_win::run_refresh(host, &inputs)

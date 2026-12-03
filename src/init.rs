@@ -672,6 +672,14 @@ fn register_mcp(api: &Path, config: &Path) -> bool {
     }
 }
 
+fn typed_yes(question: &str) -> bool {
+    use std::io::Write;
+    print!("{question}: ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).is_ok() && answer.trim() == "yes"
+}
+
 /// `embarch init`: the in-repo steps, then what lives outside the repo —
 /// registering it and, with `--container`, the agent's container (decision 65).
 pub fn init(uninstall: bool, dry_run: bool, container: Option<Runtime>) -> i32 {
@@ -701,14 +709,7 @@ pub fn init(uninstall: bool, dry_run: bool, container: Option<Runtime>) -> i32 {
     match (uninstall, dry_run) {
         (true, true) => print(agent_init::plan_uninstall(&repo, &host)),
         (true, false) => {
-            let mut confirm = |q: &str| {
-                use std::io::Write;
-                print!("{q}: ");
-                let _ = std::io::stdout().flush();
-                let mut answer = String::new();
-                std::io::stdin().read_line(&mut answer).is_ok() && answer.trim() == "yes"
-            };
-            match agent_init::uninstall_repo(&repo, &host, &mut confirm) {
+            match agent_init::uninstall_repo(&repo, &host, &mut typed_yes) {
                 Ok(lines) => print(lines),
                 Err(e) => {
                     eprintln!("{e:#}");
@@ -725,6 +726,11 @@ pub fn init(uninstall: bool, dry_run: bool, container: Option<Runtime>) -> i32 {
                 match agent_init::setup_repo(&repo, container, &host, &facts) {
                     Ok(lines) => {
                         print(lines);
+                        if container.is_some() {
+                            let api = crate::container_statement::RealApi::locate();
+                            let api = api.as_ref().map(|a| a as &dyn crate::container_statement::Api);
+                            print(crate::container_statement::offer(api, &mut typed_yes));
+                        }
                         let data_dir = crate::setup::data_dir_for(embarch_topology::software::TopologyClass::Local);
                         let present = crate::fingerprint_copies::host_fingerprint_present(data_dir.as_deref());
                         if let Some(l) = crate::fingerprint_copies::init_hint(present, cfg!(windows)) {

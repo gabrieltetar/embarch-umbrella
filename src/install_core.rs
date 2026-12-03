@@ -635,6 +635,7 @@ fn windows_half(data_dir: &Path, r: &InstalledRelease, bind: &str, agent_in_cont
         bind: bind.to_string(),
         log: tmp.join("embarch-install-core.log").to_string_lossy().into_owned(),
         agent_in_container,
+        statement_api: crate::container_statement::RealApi::locate().map(|a| a.bin.to_string_lossy().into_owned()),
         copy_dirs: targets.dirs,
     };
     let host = win::RealHost {
@@ -695,6 +696,7 @@ fn windows_half(data_dir: &Path, r: &InstalledRelease, bind: &str, agent_in_cont
         engineer,
         bind: bind.to_string(),
         agent_in_container,
+        statement_api: crate::container_statement::RealApi::locate().map(|a| a.bin.to_string_lossy().into_owned()),
         copy_dirs: targets.dirs,
     };
     match lin::run_linux_half(&lin::RealHost, &inputs) {

@@ -29,6 +29,7 @@ pub const OPT_DIR: &str = "/opt/embarch/core";
 pub const DATA_DIR: &str = "/var/lib/embarch";
 /// The grant step, which only `--agent-in-container` adds (decision 72).
 pub const GRANT_STEP: &str = "7 grant";
+pub const STATEMENT_STEP: &str = "8 statement";
 /// Where polkit reads rules; the grant is one file here.
 pub const POLKIT_RULES_DIR: &str = "/etc/polkit-1/rules.d";
 /// The grant's file name. `50-` sorts it among the local rules.
@@ -54,6 +55,7 @@ pub struct LinInputs {
     pub bind: String,
     /// `--agent-in-container`: add the start-and-stop grant (decision 72).
     pub agent_in_container: bool,
+    pub statement_api: Option<String>,
     pub copy_dirs: Vec<String>,
 }
 
@@ -125,6 +127,11 @@ impl LinInputs {
         }
         if self.staged_bin.contains('\'') || self.staged_bin.contains('\n') {
             return Err(format!("path {:?} holds a quote or a newline", self.staged_bin));
+        }
+        if let Some(api) = &self.statement_api {
+            if api.contains('\'') || api.contains('\n') {
+                return Err(format!("path {api:?} holds a quote or a newline"));
+            }
         }
         for d in &self.copy_dirs {
             crate::fingerprint_copies::validate_dir(d, false)?;
@@ -356,6 +363,7 @@ pub fn run_refresh<H: Host>(host: &H, copy_dirs: &[String]) -> Result<crate::fin
         engineer: String::new(),
         bind: String::new(),
         agent_in_container: false,
+        statement_api: None,
         copy_dirs: copy_dirs.to_vec(),
     };
     let transcript = host.run_script(&build_refresh_script(&i)).map_err(|e| vec![e])?;
@@ -402,6 +410,18 @@ pub fn step_grant(i: &LinInputs) -> String {
     s
 }
 
+pub fn step_statement(i: &LinInputs) -> String {
+    let cmd = crate::container_statement::STATEMENT_ARGS.join(" ");
+    match &i.statement_api {
+        Some(api) => format!(
+            "step='{STATEMENT_STEP}'\n\
+             if printf 'yes\\n' | '{api}' {cmd} >/dev/null 2>&1; then echo 'STEP 8 OK statement'; \
+             else echo 'STEP 8 NOTE statement not recorded; run: embarch-api {cmd}'; fi\n"
+        ),
+        None => format!("echo 'STEP 8 NOTE statement not recorded, embarch-api not found; run: embarch-api {cmd}'\n"),
+    }
+}
+
 /// The whole script, in step order.
 pub fn build_script(i: &LinInputs) -> String {
     let mut s = String::from(header());
@@ -414,6 +434,7 @@ pub fn build_script(i: &LinInputs) -> String {
     s += &step_start_and_fingerprint(i);
     if i.agent_in_container {
         s += &step_grant(i);
+        s += &step_statement(i);
     }
     s += FOOTER;
     s
@@ -430,6 +451,7 @@ pub fn render_plan(bind: &str, engineer: Option<&str>, agent_in_container: bool)
         engineer: engineer.unwrap_or("<your account>").to_string(),
         bind: bind.to_string(),
         agent_in_container,
+        statement_api: None,
         copy_dirs: vec![],
     };
     let p = placeholder.paths();
@@ -516,6 +538,7 @@ mod tests {
             engineer: "gabriel".into(),
             bind: "127.0.0.1".into(),
             agent_in_container: false,
+            statement_api: None,
             copy_dirs: vec![],
         }
     }
@@ -744,6 +767,27 @@ mod tests {
         bad(&|i| i.engineer = "a b".into());
         bad(&|i| i.bind = "0.0.0.0; id".into());
         bad(&|i| i.staged_bin = "/tmp/it's".into());
+    }
+
+    #[test]
+    fn the_statement_step_is_written_only_with_the_flag() {
+        let with = LinInputs { statement_api: Some("/usr/local/bin/embarch-api".into()), ..with_grant() };
+        let s = build_script(&with);
+        assert!(s.contains("printf 'yes\\n' | '/usr/local/bin/embarch-api' person statement --container yes"));
+        assert!(s.contains("STEP 8 OK statement"));
+        let without = LinInputs { statement_api: Some("/usr/local/bin/embarch-api".into()), ..inputs() };
+        assert!(!build_script(&without).contains("person statement"));
+        assert!(!build_script(&without).contains("STEP 8"));
+        assert!(build_script(&LinInputs { statement_api: None, ..with_grant() }).contains("STEP 8 NOTE"));
+    }
+
+    #[test]
+    fn a_statement_step_script_passes_sh_n() {
+        let with = LinInputs { statement_api: Some("/usr/local/bin/embarch-api".into()), ..with_grant() };
+        let mut child = Command::new("sh").arg("-n").stdin(std::process::Stdio::piped()).spawn().unwrap();
+        use std::io::Write as _;
+        child.stdin.take().unwrap().write_all(build_script(&with).as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success());
     }
 
     fn with_copies() -> LinInputs {
