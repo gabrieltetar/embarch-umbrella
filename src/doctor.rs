@@ -3588,8 +3588,6 @@ pub async fn doctor(json: bool, config_flag: Option<&Path>) -> i32 {
     }
 }
 
-// ---- check 20: the container statement and the grant -------------------------
-
 const CHECK_20_NUMBER: u8 = 20;
 
 fn recorded_grant() -> bool {
