@@ -3558,9 +3558,11 @@ pub async fn doctor(json: bool, config_flag: Option<&Path>) -> i32 {
     // the checkout it was built in.
     let check18 = check_build_freshness(api.as_ref());
 
+    let check19 = check_log_tail(&core_probe, &check3, &check4, config.as_ref()).await;
+
     let checks = vec![
         check1, check2, check3, check4, check5, check6, check7, check8, check9, check10, check11, check12,
-        check13, check14, check15, check16, check17, check18,
+        check13, check14, check15, check16, check17, check18, check19,
     ];
 
     let any_fail = checks.iter().any(|c| c.status == Status::Fail);
@@ -3575,6 +3577,85 @@ pub async fn doctor(json: bool, config_flag: Option<&Path>) -> i32 {
         1
     } else {
         0
+    }
+}
+
+// ---- check 19: the tail of Core's log ----------------------------------------
+
+const CHECK_19_NAME: &str = "tail of Core's log";
+const LOG_TAIL_LINES: usize = 10;
+const LOG_TAIL_JOINER: &str = " | ";
+
+enum LogTailAttempt {
+    Skipped(&'static str),
+    Ok200(String),
+    OtherStatus(u16, String),
+    RequestFailed(String),
+}
+
+fn judge_log_tail(attempt: LogTailAttempt) -> Check {
+    match attempt {
+        LogTailAttempt::Skipped(why) => check(19, CHECK_19_NAME, Status::Warn, format!("skipped — {why}")),
+        LogTailAttempt::Ok200(body) => {
+            let lines: Option<Vec<String>> = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.get("lines").and_then(|l| l.as_array().cloned()))
+                .map(|a| a.iter().filter_map(|l| l.as_str().map(one_line)).collect());
+            match lines {
+                None => check(
+                    19,
+                    CHECK_19_NAME,
+                    Status::Warn,
+                    "Core answered /logs/recent with a body that has no `lines` list",
+                ),
+                Some(lines) if lines.is_empty() => {
+                    check(19, CHECK_19_NAME, Status::Pass, "Core's log has no lines yet")
+                }
+                Some(lines) => check(
+                    19,
+                    CHECK_19_NAME,
+                    Status::Pass,
+                    format!("last {} line(s): {}", lines.len(), lines.join(LOG_TAIL_JOINER)),
+                ),
+            }
+        }
+        LogTailAttempt::OtherStatus(status, body) => check(
+            19,
+            CHECK_19_NAME,
+            Status::Warn,
+            format!("Core answered /logs/recent with HTTP {status}: {}", one_line(&body)),
+        ),
+        LogTailAttempt::RequestFailed(e) => check(19, CHECK_19_NAME, Status::Warn, e),
+    }
+}
+
+async fn check_log_tail(
+    probe: &CoreProbe,
+    check3: &Check,
+    check4: &Check,
+    config: Option<&Config>,
+) -> Check {
+    if check3.status != Status::Pass {
+        return judge_log_tail(LogTailAttempt::Skipped("Core isn't reachable (see check 3)"));
+    }
+    if check4.status != Status::Pass {
+        return judge_log_tail(LogTailAttempt::Skipped("the token check didn't pass (see check 4)"));
+    }
+    let Some(base_url) = &probe.winner_base_url else {
+        return judge_log_tail(LogTailAttempt::Skipped("Core isn't reachable (see check 3)"));
+    };
+    let (token_cfg, token_env) = config
+        .map(|c| (c.core.token.clone(), c.core.token_env.clone()))
+        .unwrap_or((None, None));
+    let token = match embarch_core_client::token_discovery::resolve_token(token_cfg, token_env) {
+        Ok(t) => t,
+        Err(_) => return judge_log_tail(LogTailAttempt::Skipped("the token check didn't pass (see check 4)")),
+    };
+    let path = format!("/logs/recent?tail={LOG_TAIL_LINES}");
+    match authed_get(base_url, &path, &token, DEVICE_SCAN_GET_TIMEOUT).await {
+        Ok((200, body)) => judge_log_tail(LogTailAttempt::Ok200(body)),
+        Ok((status, body)) => judge_log_tail(LogTailAttempt::OtherStatus(status, body)),
+        Err(e) => judge_log_tail(LogTailAttempt::RequestFailed(e)),
     }
 }
 
@@ -3938,6 +4019,37 @@ mod tests {
 
     /// Pins `doctor --json`'s top-level keys and version, so a dropped key or a
     /// shape change without a `JSON_SCHEMA_VERSION` bump fails here.
+    #[test]
+    fn check_19_passes_and_renders_each_line_on_one_line() {
+        let c = judge_log_tail(LogTailAttempt::Ok200(
+            r#"{"lines":["a\nb","\u001b[31mred\u001b[0m"]}"#.to_string(),
+        ));
+        assert_eq!(c.status, Status::Pass);
+        assert!(c.detail.contains("a b | red"), "{}", c.detail);
+        assert!(!c.detail.contains('\n'));
+    }
+
+    #[test]
+    fn check_19_skips_saying_why_and_never_fails() {
+        for why in ["Core isn't reachable (see check 3)", "the token check didn't pass (see check 4)"] {
+            let c = judge_log_tail(LogTailAttempt::Skipped(why));
+            assert_eq!(c.status, Status::Warn);
+            assert!(c.detail.starts_with("skipped — ") && c.detail.contains(why));
+        }
+    }
+
+    #[test]
+    fn check_19_never_fails_on_a_bad_answer() {
+        for a in [
+            LogTailAttempt::Ok200("not json".to_string()),
+            LogTailAttempt::OtherStatus(500, "boom".to_string()),
+            LogTailAttempt::RequestFailed("timed out".to_string()),
+        ] {
+            assert_eq!(judge_log_tail(a).status, Status::Warn);
+        }
+        assert_eq!(judge_log_tail(LogTailAttempt::Ok200(r#"{"lines":[]}"#.to_string())).status, Status::Pass);
+    }
+
     #[test]
     fn doctor_json_top_level_keys_and_version_are_pinned() {
         let v: serde_json::Value = serde_json::from_str(&render_json(&[], false)).unwrap();
