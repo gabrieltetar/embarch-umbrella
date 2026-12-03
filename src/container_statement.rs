@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 pub const OFFER: &str = "State to Core that every LLM agent reaching this Core runs in an EmbArch container? Say yes only once every agent session on this machine runs in one";
 pub const STATEMENT_ARGS: [&str; 4] = ["person", "statement", "--container", "yes"];
 pub const READ_ARGS: [&str; 3] = ["--json", "person", "statement"];
-pub const WARN_FIX: &str = "re-run `embarch install-core` without `--agent-in-container`, elevated";
+pub const WARN_FIX: &str = "from your own terminal run `embarch-api person statement --container yes`, once every agent session on this machine runs in a container; if one does not, no command removes the grant yet (decision 76)";
 pub const CHECK_NAME: &str = "container statement and grant";
 pub const CODE_GRANT_WITHOUT_STATEMENT: &str = "grant-without-statement";
 pub const CODE_STATED_NO_GRANT: &str = "stated-no-grant";
@@ -217,6 +217,9 @@ mod tests {
     fn a_grant_with_no_statement_warns_with_the_fix_and_the_rest_pass() {
         let (status, code, _, fix) = judge(true, &Stated::NoContainer);
         assert_eq!((status, code, fix), (Status::Warn, CODE_GRANT_WITHOUT_STATEMENT, Some(WARN_FIX)));
+        assert!(WARN_FIX.contains(&format!("embarch-api {}", STATEMENT_ARGS.join(" "))));
+        assert!(!WARN_FIX.contains("install-core"));
+        assert_eq!(judge(true, &Stated::Container).1, CODE_AGREE);
         let (status, code, detail, fix) = judge(false, &Stated::Container);
         assert_eq!((status, code, fix), (Status::Pass, CODE_STATED_NO_GRANT, None));
         assert!(detail.contains("will elevate"));
