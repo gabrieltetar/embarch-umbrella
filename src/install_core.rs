@@ -587,7 +587,7 @@ fn platform_plan(data_dir: &Path, bind: &str, agent_in_container: bool) -> Strin
 }
 
 /// `(%ProgramFiles%, data dir)` when `data_dir` is the default one.
-fn windows_dirs(data_dir: &Path) -> Option<(String, String)> {
+pub(crate) fn windows_dirs(data_dir: &Path) -> Option<(String, String)> {
     let default = crate::setup::data_dir_for(embarch_topology::software::TopologyClass::Local)?;
     let pf = std::env::var("ProgramFiles").ok()?;
     (default == data_dir).then(|| (pf, data_dir.to_string_lossy().into_owned()))
@@ -624,6 +624,7 @@ fn windows_half(data_dir: &Path, r: &InstalledRelease, bind: &str, agent_in_cont
         return 1;
     };
     let tmp = std::env::temp_dir();
+    let targets = crate::fingerprint_copies::targets(&crate::state::load(), true);
     let inputs = win::WinInputs {
         program_files,
         data_dir: dd,
@@ -634,18 +635,22 @@ fn windows_half(data_dir: &Path, r: &InstalledRelease, bind: &str, agent_in_cont
         bind: bind.to_string(),
         log: tmp.join("embarch-install-core.log").to_string_lossy().into_owned(),
         agent_in_container,
+        copy_dirs: targets.dirs,
     };
     let host = win::RealHost {
         script_path: tmp.join("embarch-install-core-elevated.ps1"),
         log_path: tmp.join("embarch-install-core.log"),
     };
     match win::run_windows_half(&host, &inputs) {
-        Ok(fp) => {
+        Ok((fp, copies)) => {
             println!("CORE INSTALLED under {} (service {})", win::SERVICE_ACCOUNT, win::SERVICE);
             if agent_in_container {
                 println!("  granted: your account may start, stop and query {} (not change it)", win::SERVICE);
             }
             println!("  fingerprint: {fp}");
+            for l in crate::fingerprint_copies::describe(&copies, &targets.rejected) {
+                println!("{l}");
+            }
             0
         }
         Err(problems) => {
@@ -682,6 +687,7 @@ fn windows_half(data_dir: &Path, r: &InstalledRelease, bind: &str, agent_in_cont
         eprintln!("install-core: SUDO_USER is not set; run `sudo embarch install-core` from your own login, so the script knows whom to give the token to");
         return 1;
     };
+    let targets = crate::fingerprint_copies::targets(&crate::fingerprint_copies::linux_state_for(&engineer), false);
     let inputs = lin::LinInputs {
         version: r.suite_version.clone(),
         staged_bin: root.join(&core_name).to_string_lossy().into_owned(),
@@ -689,14 +695,18 @@ fn windows_half(data_dir: &Path, r: &InstalledRelease, bind: &str, agent_in_cont
         engineer,
         bind: bind.to_string(),
         agent_in_container,
+        copy_dirs: targets.dirs,
     };
     match lin::run_linux_half(&lin::RealHost, &inputs) {
-        Ok(fp) => {
+        Ok((fp, copies)) => {
             println!("CORE INSTALLED as user {} (service {})", lin::SERVICE_USER, lin::SERVICE);
             if agent_in_container {
                 println!("  granted: polkit lets {} start and stop {} (nothing else)", inputs.engineer, lin::UNIT);
             }
             println!("  fingerprint: {fp}");
+            for l in crate::fingerprint_copies::describe(&copies, &targets.rejected) {
+                println!("{l}");
+            }
             println!("  log out and in (or `newgrp {}`) before reading the token file: your group membership is new", lin::USERS_GROUP);
             0
         }

@@ -17,6 +17,8 @@ mod agent_init;
 mod init;
 mod install;
 mod install_core;
+mod fingerprint_copies;
+mod fingerprints;
 mod install_core_linux;
 mod install_core_win;
 mod locate;
@@ -111,6 +113,13 @@ enum Command {
         /// elevated install changes it.
         #[arg(long)]
         agent_in_container: bool,
+    },
+    /// Rewrite every `core-fingerprint` copy (each registered repo's
+    /// `embarch/`, each container definition folder) from the one Core's
+    /// install wrote. Elevated: Windows asks for it; Linux runs under sudo.
+    Fingerprints {
+        #[arg(long, required = true)]
+        refresh: bool,
     },
     /// One-time per-machine setup: detect the topology, install Core as a
     /// service that starts at boot, copy the suite's binaries to a
@@ -333,6 +342,7 @@ async fn main() {
             )
             .await
         }
+        Command::Fingerprints { refresh } => fingerprints::run(refresh),
         Command::Init { uninstall, dry_run, container, runtime } => {
             let runtime = container.then(|| if runtime == "podman" { agent::Runtime::Podman } else { agent::Runtime::Docker });
             init::init(uninstall, dry_run, runtime)

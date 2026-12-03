@@ -125,6 +125,10 @@ fn config_dir() -> Result<PathBuf> {
     .context("could not determine a config directory (no APPDATA, XDG_CONFIG_HOME, or HOME set)")
 }
 
+pub fn state_path_in_home(home: &str) -> Option<PathBuf> {
+    config_dir_from(false, None, None, Some(home)).map(|d| d.join("umbrella.toml"))
+}
+
 pub fn state_path() -> Result<PathBuf> {
     Ok(config_dir()?.join("umbrella.toml"))
 }

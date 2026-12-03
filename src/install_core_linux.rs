@@ -54,6 +54,7 @@ pub struct LinInputs {
     pub bind: String,
     /// `--agent-in-container`: add the start-and-stop grant (decision 72).
     pub agent_in_container: bool,
+    pub copy_dirs: Vec<String>,
 }
 
 /// Every folder and file the script writes, derived once so the plan and the
@@ -124,6 +125,9 @@ impl LinInputs {
         }
         if self.staged_bin.contains('\'') || self.staged_bin.contains('\n') {
             return Err(format!("path {:?} holds a quote or a newline", self.staged_bin));
+        }
+        for d in &self.copy_dirs {
+            crate::fingerprint_copies::validate_dir(d, false)?;
         }
         Ok(())
     }
@@ -313,10 +317,49 @@ pub fn step_start_and_fingerprint(i: &LinInputs) -> String {
          chown root:root '{fingerprint}'\n\
          chmod 0644 '{fingerprint}'\n\
          echo \"FINGERPRINT $fp\"\n\
+         {copies}\
          echo 'STEP 6 OK start-and-fingerprint'\n",
         public_key = p.public_key,
         fingerprint = p.fingerprint,
+        copies = crate::fingerprint_copies::linux_fragment(&i.copy_dirs),
     )
+}
+
+pub fn host_fingerprint() -> String {
+    paths("-").fingerprint
+}
+
+pub fn build_refresh_script(i: &LinInputs) -> String {
+    let mut s = String::from(header());
+    s += &format!(
+        "step='refresh'\n\
+         [ \"$(id -u)\" -eq 0 ] || fail 'not running as root'\n\
+         src='{src}'\n\
+         [ -e \"$src\" ] || fail \"no core-fingerprint at $src\"\n\
+         fp=$(tr -d ' \\n' < \"$src\")\n\
+         printf '%s' \"$fp\" | grep -Eq '^[0-9a-f]{{64}}$' || fail 'core-fingerprint is not 64 lowercase hex'\n",
+        src = host_fingerprint(),
+    );
+    s += &crate::fingerprint_copies::linux_fragment(&i.copy_dirs);
+    s += FOOTER;
+    s
+}
+
+pub fn run_refresh<H: Host>(host: &H, copy_dirs: &[String]) -> Result<crate::fingerprint_copies::Copies, Vec<String>> {
+    for d in copy_dirs {
+        crate::fingerprint_copies::validate_dir(d, false).map_err(|e| vec![e])?;
+    }
+    let i = LinInputs {
+        version: "-".to_string(),
+        staged_bin: String::new(),
+        binary_sha256: String::new(),
+        engineer: String::new(),
+        bind: String::new(),
+        agent_in_container: false,
+        copy_dirs: copy_dirs.to_vec(),
+    };
+    let transcript = host.run_script(&build_refresh_script(&i)).map_err(|e| vec![e])?;
+    crate::fingerprint_copies::parse_refresh_transcript(&transcript, copy_dirs, false)
 }
 
 /// The polkit rule the grant installs: `engineer` may `start` or `stop`
@@ -387,6 +430,7 @@ pub fn render_plan(bind: &str, engineer: Option<&str>, agent_in_container: bool)
         engineer: engineer.unwrap_or("<your account>").to_string(),
         bind: bind.to_string(),
         agent_in_container,
+        copy_dirs: vec![],
     };
     let p = placeholder.paths();
     let mut s = String::from("  Linux half (one POSIX shell script run as root, its stdout read as the transcript):\n");
@@ -397,6 +441,7 @@ pub fn render_plan(bind: &str, engineer: Option<&str>, agent_in_container: bool)
     let _ = writeln!(s, "    4. {} and {}: written when absent; {SERVICE_USER}:{USERS_GROUP} 0640", p.token, p.person_token);
     let _ = writeln!(s, "    5. {} install --service --bind {bind}: writes the unit with User={SERVICE_USER}", p.bin);
     let _ = writeln!(s, "    6. systemctl start {SERVICE}, wait for active, write {} (SHA-256 of {}): root 0644; print it", p.fingerprint, p.public_key);
+    let _ = writeln!(s, "       then a copy in embarch/ of each registered repo and in each container definition folder, root 0644 (install -m 0644 -o root); a folder that is gone is skipped and named");
     if agent_in_container {
         let _ = writeln!(s, "    7. (--agent-in-container) {POLKIT_RULES_DIR}/{POLKIT_RULE_FILE}: {} may start and stop {UNIT}, no other unit and no other verb", placeholder.engineer);
     } else {
@@ -411,10 +456,16 @@ pub fn render_plan(bind: &str, engineer: Option<&str>, agent_in_container: bool)
 
 /// Builds the script, runs it through `host`, parses the transcript. Returns
 /// the fingerprint, or every reason it did not get one.
-pub fn run_linux_half<H: Host>(host: &H, inputs: &LinInputs) -> Result<String, Vec<String>> {
+pub fn run_linux_half<H: Host>(host: &H, inputs: &LinInputs) -> Result<(String, crate::fingerprint_copies::Copies), Vec<String>> {
     inputs.validate().map_err(|e| vec![e])?;
     let transcript = host.run_script(&build_script(inputs)).map_err(|e| vec![e])?;
-    parse_transcript(&transcript, inputs.agent_in_container).map(|o| o.fingerprint)
+    let outcome = parse_transcript(&transcript, inputs.agent_in_container)?;
+    let copies = crate::fingerprint_copies::parse_copies(&transcript);
+    let missing = crate::fingerprint_copies::coverage_problems(&copies, &inputs.copy_dirs, false);
+    if !missing.is_empty() {
+        return Err(missing);
+    }
+    Ok((outcome.fingerprint, copies))
 }
 
 /// Runs the script with `sh -s`, the script on stdin (no file for another
@@ -465,6 +516,7 @@ mod tests {
             engineer: "gabriel".into(),
             bind: "127.0.0.1".into(),
             agent_in_container: false,
+            copy_dirs: vec![],
         }
     }
 
@@ -639,7 +691,7 @@ mod tests {
     fn the_grant_transcript_needs_step_7() {
         let mut t = good_transcript().replace("=== done ===", "STEP 7 OK grant\n=== done ===");
         let host = Fake { reply: Ok(t.clone()), seen: RefCell::new(vec![]) };
-        assert_eq!(run_linux_half(&host, &with_grant()).unwrap(), FP);
+        assert_eq!(run_linux_half(&host, &with_grant()).unwrap().0, FP);
         t = good_transcript();
         let host = Fake { reply: Ok(t), seen: RefCell::new(vec![]) };
         assert!(run_linux_half(&host, &with_grant()).is_err());
@@ -694,6 +746,41 @@ mod tests {
         bad(&|i| i.staged_bin = "/tmp/it's".into());
     }
 
+    fn with_copies() -> LinInputs {
+        LinInputs {
+            copy_dirs: vec!["/home/e/fw/embarch".into(), "/home/e/other/embarch".into(), "/home/e/.config/embarch/agent/fw".into()],
+            ..inputs()
+        }
+    }
+
+    #[test]
+    fn the_script_writes_each_copy_once_root_owned() {
+        let s = build_script(&with_copies());
+        for d in ["/home/e/fw/embarch", "/home/e/other/embarch", "/home/e/.config/embarch/agent/fw"] {
+            assert_eq!(s.matches(&format!("install -m 0644 -o root -g root /dev/stdin '{d}/core-fingerprint'")).count(), 1);
+            assert!(s.contains(&format!("if [ -d '{d}' ]; then")));
+            assert!(s.contains(&format!("echo 'COPY SKIPPED {d}'")));
+        }
+        assert!(s.find("COPY OK").unwrap() < s.find("STEP 6 OK").unwrap());
+        assert!(s.find("FINGERPRINT $fp").unwrap() < s.find("COPY OK").unwrap());
+    }
+
+    #[test]
+    fn a_missing_folder_is_skipped_and_the_install_still_succeeds() {
+        let i = with_copies();
+        let t = good_transcript().replace(
+            "=== done ===",
+            "COPY OK /home/e/fw/embarch/core-fingerprint\nCOPY OK /home/e/other/embarch/core-fingerprint\nCOPY SKIPPED /home/e/.config/embarch/agent/fw\n=== done ===",
+        );
+        let host = Fake { reply: Ok(t), seen: RefCell::new(vec![]) };
+        let (fp, copies) = run_linux_half(&host, &i).unwrap();
+        assert_eq!(fp, FP);
+        assert_eq!(copies.written.len(), 2);
+        assert_eq!(copies.skipped, vec!["/home/e/.config/embarch/agent/fw".to_string()]);
+        let silent = Fake { reply: Ok(good_transcript()), seen: RefCell::new(vec![]) };
+        assert!(run_linux_half(&silent, &i).is_err());
+    }
+
     const FP: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn good_transcript() -> String {
@@ -720,7 +807,7 @@ mod tests {
     #[test]
     fn the_sequence_runs_the_built_script_and_returns_the_fingerprint() {
         let host = Fake { reply: Ok(good_transcript()), seen: RefCell::new(vec![]) };
-        assert_eq!(run_linux_half(&host, &inputs()).unwrap(), FP);
+        assert_eq!(run_linux_half(&host, &inputs()).unwrap().0, FP);
         assert_eq!(host.seen.borrow().as_slice(), [build_script(&inputs())]);
     }
 

@@ -723,7 +723,14 @@ pub fn init(uninstall: bool, dry_run: bool, container: Option<Runtime>) -> i32 {
                 print(agent_init::plan_repo(&repo, container, &host, &facts));
             } else {
                 match agent_init::setup_repo(&repo, container, &host, &facts) {
-                    Ok(lines) => print(lines),
+                    Ok(lines) => {
+                        print(lines);
+                        let data_dir = crate::setup::data_dir_for(embarch_topology::software::TopologyClass::Local);
+                        let present = crate::fingerprint_copies::host_fingerprint_present(data_dir.as_deref());
+                        if let Some(l) = crate::fingerprint_copies::init_hint(present, cfg!(windows)) {
+                            println!("{l}");
+                        }
+                    }
                     Err(e) => {
                         eprintln!("{e:#}");
                         return 1;

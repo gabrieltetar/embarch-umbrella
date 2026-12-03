@@ -56,6 +56,7 @@ pub struct WinInputs {
     pub log: String,
     /// `--agent-in-container`: add the start-and-stop grant (decision 72).
     pub agent_in_container: bool,
+    pub copy_dirs: Vec<String>,
 }
 
 /// Every folder and file the script writes, derived once so the plan and the
@@ -116,6 +117,9 @@ impl WinInputs {
             if p.contains('\'') || p.contains('\n') {
                 return Err(format!("path {p:?} holds a quote or a newline"));
             }
+        }
+        for d in &self.copy_dirs {
+            crate::fingerprint_copies::validate_dir(d, true)?;
         }
         Ok(())
     }
@@ -286,13 +290,40 @@ pub fn step_start_and_fingerprint(i: &WinInputs) -> String {
          \x20 [System.IO.File]::WriteAllText('{fingerprint}', $fp)\n\
          \x20 Grant '{fingerprint}' @('{admins}:F', '{users}:RX')\n\
          \x20 Say ('FINGERPRINT ' + $fp)\n\
+         {copies}\
          \x20 Say 'STEP 6 OK start-and-fingerprint'\n",
         svc = SERVICE,
         public_key = p.public_key,
         fingerprint = p.fingerprint,
         admins = SID_ADMINS,
         users = SID_USERS,
+        copies = crate::fingerprint_copies::windows_fragment(&i.copy_dirs),
     )
+}
+
+pub fn host_fingerprint(data_dir: &str) -> String {
+    paths("", data_dir, "-").fingerprint
+}
+
+pub fn build_refresh_script(i: &WinInputs) -> String {
+    let mut s = header(&i.log);
+    s += &format!(
+        "  $step = 'refresh'\n\
+         \x20 $src = '{src}'\n\
+         \x20 if (-not (Test-Path -LiteralPath $src)) {{ throw ('no core-fingerprint at ' + $src) }}\n\
+         \x20 $fp = (Get-Content -Raw -LiteralPath $src).Trim()\n\
+         \x20 if ($fp -notmatch '^[0-9a-f]{{64}}$') {{ throw 'core-fingerprint is not 64 lowercase hex' }}\n",
+        src = host_fingerprint(&i.data_dir),
+    );
+    s += &crate::fingerprint_copies::windows_fragment(&i.copy_dirs);
+    s += FOOTER;
+    s
+}
+
+pub fn run_refresh<H: Host>(host: &H, inputs: &WinInputs) -> Result<crate::fingerprint_copies::Copies, Vec<String>> {
+    inputs.validate().map_err(|e| vec![e])?;
+    let transcript = host.run_script(&build_refresh_script(inputs)).map_err(|e| vec![e])?;
+    crate::fingerprint_copies::parse_refresh_transcript(&transcript, &inputs.copy_dirs, true)
 }
 
 /// The one ACE the grant adds: allow `sid` start, stop and query status.
@@ -382,6 +413,7 @@ pub fn render_plan(program_files: &str, data_dir: &str, bind: &str, engineer_sid
     let _ = writeln!(s, "    4. {} and {}: written when absent; {SERVICE_ACCOUNT} and Administrators full, {me} read", p.token, p.person_token);
     let _ = writeln!(s, "    5. {} install --service --bind {bind}: registers it under {SERVICE_ACCOUNT}", p.bin_exe);
     let _ = writeln!(s, "    6. start {SERVICE}, wait for RUNNING, write {} (SHA-256 of {}): Administrators write, Users read; print it", p.fingerprint, p.public_key);
+    let _ = writeln!(s, "       then a copy in embarch/ of each registered repo and in each container definition folder, Administrators and SYSTEM write, Users read (a repo inside WSL through wsl.exe -u root, owned by root); a folder that is gone is skipped and named");
     if agent_in_container {
         let _ = writeln!(s, "    7. (--agent-in-container) add one ACE to {SERVICE}'s security descriptor: {me} may start, stop and query status ({GRANT_RIGHTS}), never change its configuration or its security");
     } else {
@@ -474,7 +506,7 @@ pub trait Host {
 
 /// Builds the script, runs it through `host`, parses the transcript.
 /// Returns the fingerprint, or every reason it did not get one.
-pub fn run_windows_half<H: Host>(host: &H, inputs: &WinInputs) -> Result<String, Vec<String>> {
+pub fn run_windows_half<H: Host>(host: &H, inputs: &WinInputs) -> Result<(String, crate::fingerprint_copies::Copies), Vec<String>> {
     inputs.validate().map_err(|e| vec![e])?;
     let transcript = host.run_script(&build_script(inputs)).map_err(|e| vec![e])?;
     let outcome = parse_transcript(&transcript, inputs.agent_in_container)?;
@@ -490,7 +522,12 @@ pub fn run_windows_half<H: Host>(host: &H, inputs: &WinInputs) -> Result<String,
             )]);
         }
     }
-    Ok(outcome.fingerprint)
+    let copies = crate::fingerprint_copies::parse_copies(&transcript);
+    let missing = crate::fingerprint_copies::coverage_problems(&copies, &inputs.copy_dirs, true);
+    if !missing.is_empty() {
+        return Err(missing);
+    }
+    Ok((outcome.fingerprint, copies))
 }
 
 /// The engineer's SID out of `whoami /user /fo csv /nh`:
@@ -554,6 +591,7 @@ mod tests {
             bind: "127.0.0.1".into(),
             log: r"C:\Users\e\AppData\Local\Temp\embarch-install-core.log".into(),
             agent_in_container: false,
+            copy_dirs: vec![],
         }
     }
 
@@ -674,6 +712,60 @@ mod tests {
         assert!(inputs().validate().is_ok());
     }
 
+    fn with_copies() -> WinInputs {
+        WinInputs {
+            copy_dirs: vec![
+                r"C:\work\fw\embarch".into(),
+                r"\\wsl.localhost\Ubuntu\home\e\fw\embarch".into(),
+                r"C:\Users\e\AppData\Roaming\embarch\agent\fw".into(),
+            ],
+            ..inputs()
+        }
+    }
+
+    #[test]
+    fn the_script_writes_each_copy_once_with_the_stated_acl() {
+        let s = build_script(&with_copies());
+        assert_eq!(s.matches("WriteAllText($copy, $fp)").count(), 2);
+        assert_eq!(s.matches("wsl.exe -d 'Ubuntu' -u root -- sh -c").count(), 1);
+        assert!(s.contains(r"$copy = 'C:\work\fw\embarch\core-fingerprint'"));
+        assert!(s.contains(r"$copy = 'C:\Users\e\AppData\Roaming\embarch\agent\fw\core-fingerprint'"));
+        assert!(s.contains("Grant $copy @('*S-1-5-32-544:F', '*S-1-5-18:F', '*S-1-5-32-545:R')"));
+        assert!(s.contains("install -m 0644 -o root $2.new $2"));
+        assert!(s.contains("sh $fp '/home/e/fw/embarch/core-fingerprint'"));
+        assert!(s.contains(r"Test-Path -LiteralPath '\\wsl.localhost\Ubuntu\home\e\fw\embarch' -PathType Container"));
+        assert!(s.contains(r"Say 'COPY SKIPPED C:\work\fw\embarch'"));
+        let before_step = s.find("FINGERPRINT ").unwrap();
+        assert!(s.find("WriteAllText($copy").unwrap() > before_step);
+        assert!(s.find("COPY OK").unwrap() < s.find("STEP 6 OK").unwrap());
+    }
+
+    #[test]
+    fn a_missing_folder_is_skipped_and_the_install_still_succeeds() {
+        let i = with_copies();
+        let t = good_transcript().replace(
+            DONE_MARKER,
+            &format!(
+                "COPY OK {}\\core-fingerprint\nCOPY OK {}\\core-fingerprint\nCOPY SKIPPED {}\n{DONE_MARKER}",
+                i.copy_dirs[0], i.copy_dirs[1], i.copy_dirs[2]
+            ),
+        );
+        let host = Fake { reply: Ok(t), seen: RefCell::new(vec![]) };
+        let (fp, copies) = run_windows_half(&host, &i).unwrap();
+        assert_eq!(fp, FP);
+        assert_eq!(copies.written.len(), 2);
+        assert_eq!(copies.skipped, vec![i.copy_dirs[2].clone()]);
+        let silent = Fake { reply: Ok(good_transcript()), seen: RefCell::new(vec![]) };
+        assert!(run_windows_half(&silent, &i).is_err());
+    }
+
+    #[test]
+    fn an_unsafe_copy_folder_never_reaches_the_host() {
+        let mut i = inputs();
+        i.copy_dirs = vec!["C:\\it's".into()];
+        assert!(i.validate().is_err());
+    }
+
     const FP: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn good_transcript() -> String {
@@ -744,7 +836,7 @@ mod tests {
     #[test]
     fn the_sequence_runs_the_built_script_and_returns_the_fingerprint() {
         let host = Fake { reply: Ok(good_transcript()), seen: RefCell::new(vec![]) };
-        assert_eq!(run_windows_half(&host, &inputs()).unwrap(), FP);
+        assert_eq!(run_windows_half(&host, &inputs()).unwrap().0, FP);
         assert_eq!(host.seen.borrow().as_slice(), [build_script(&inputs())]);
     }
 
@@ -866,7 +958,7 @@ mod tests {
     fn the_sequence_checks_the_descriptor_against_the_pure_edit() {
         let right = add_start_stop_ace(SD, SID).unwrap();
         let host = Fake { reply: Ok(granted_transcript(SD, &right)), seen: RefCell::new(vec![]) };
-        assert_eq!(run_windows_half(&host, &with_grant()).unwrap(), FP);
+        assert_eq!(run_windows_half(&host, &with_grant()).unwrap().0, FP);
         assert_eq!(host.seen.borrow().as_slice(), [build_script(&with_grant())]);
         // A descriptor that gained something else is a failure.
         let wrong = format!("{right}(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;S-1-5-21-1-2-3-1001)");
