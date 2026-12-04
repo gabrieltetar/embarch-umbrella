@@ -28,6 +28,7 @@ mod manifest;
 mod setup;
 mod state;
 mod verify_release;
+mod wsl_keepalive;
 mod zephyr;
 
 use std::path::PathBuf;

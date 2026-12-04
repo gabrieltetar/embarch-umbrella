@@ -16,6 +16,7 @@ use crate::env;
 use crate::install;
 use crate::locate::{self, FoundBy, Located};
 use crate::state::{self, State};
+use crate::wsl_keepalive;
 
 /// Where `embarch-core` writes its machine-wide token file, as seen from
 /// here (embarch-token.md §3.1). `None` for a `Remote` class, and also when
@@ -170,6 +171,8 @@ struct Locations {
     desk: Option<Located>,
     claude: Option<PathBuf>,
     runner: Box<dyn desk::Runner>,
+    wsl: wsl_keepalive::Site,
+    windows: Box<dyn wsl_keepalive::Host>,
 }
 
 impl Locations {
@@ -182,6 +185,8 @@ impl Locations {
             desk: locate::locate_desk(),
             claude: locate::locate_claude(),
             runner: Box::new(desk::Real),
+            wsl: wsl_keepalive::Site::detect(),
+            windows: Box::new(wsl_keepalive::Real),
         }
     }
 }
@@ -373,6 +378,11 @@ fn apply_plan(
         install_failed = true;
     }
 
+    let keepalive_steps = wsl_keepalive::install(&loc.wsl, dry_run, loc.windows.as_ref());
+    if !keepalive_steps.is_empty() && desk::report("WSL keep-alive:", &keepalive_steps, dry_run) {
+        install_failed = true;
+    }
+
     let dev_bench_repo_path = dev_bench_repo
         .map(std::path::Path::to_path_buf)
         .or(previously_saved.dev_bench_repo_path);
@@ -483,6 +493,11 @@ pub fn uninstall() -> i32 {
     );
     if desk::report("embarch-desk:", &desk_steps, false) {
         failed.push("desk");
+    }
+
+    let keepalive_steps = wsl_keepalive::uninstall(&wsl_keepalive::Site::detect(), &wsl_keepalive::Real);
+    if !keepalive_steps.is_empty() && desk::report("WSL keep-alive:", &keepalive_steps, false) {
+        failed.push("WSL keep-alive");
     }
 
     match install::uninstall() {
@@ -987,6 +1002,8 @@ mod tests {
             desk: None,
             claude: None,
             runner: Box::new(desk::Real),
+            wsl: wsl_keepalive::Site::NotWsl,
+            windows: Box::new(wsl_keepalive::Real),
         };
         let plan = Plan {
             class: TopologyClass::Local,
@@ -1065,6 +1082,8 @@ mod tests {
             desk: None,
             claude: None,
             runner: Box::new(desk::Real),
+            wsl: wsl_keepalive::Site::NotWsl,
+            windows: Box::new(wsl_keepalive::Real),
         };
         let plan = Plan {
             class: TopologyClass::Remote,
@@ -1100,6 +1119,8 @@ mod tests {
             desk: None,
             claude: None,
             runner: Box::new(desk::Real),
+            wsl: wsl_keepalive::Site::NotWsl,
+            windows: Box::new(wsl_keepalive::Real),
         };
         let previously_saved = State {
             host: Some("bench.local".to_string()),

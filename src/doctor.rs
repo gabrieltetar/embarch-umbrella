@@ -3568,10 +3568,13 @@ pub async fn doctor(json: bool, config_flag: Option<&Path>) -> i32 {
         },
     );
 
-    let checks = vec![
+    let mut checks = vec![
         check1, check2, check3, check4, check5, check6, check7, check8, check9, check10, check11, check12,
         check13, check14, check15, check16, check17, check18, check19, check20,
     ];
+    if matches!(crate::wsl_keepalive::Site::detect(), crate::wsl_keepalive::Site::Wsl(_)) {
+        checks.push(check_wsl_keepalive(&crate::wsl_keepalive::Real));
+    }
 
     let any_fail = checks.iter().any(|c| c.status == Status::Fail);
 
@@ -3589,6 +3592,16 @@ pub async fn doctor(json: bool, config_flag: Option<&Path>) -> i32 {
 }
 
 const CHECK_20_NUMBER: u8 = 20;
+const CHECK_21_NUMBER: u8 = 21;
+
+fn check_wsl_keepalive(host: &dyn crate::wsl_keepalive::Host) -> Check {
+    let (status, code, detail, fix) = crate::wsl_keepalive::judge(crate::wsl_keepalive::presence(host));
+    let c = with_code(check(CHECK_21_NUMBER, crate::wsl_keepalive::CHECK_NAME, status, detail), code);
+    match fix {
+        Some(f) => with_fix(c, f),
+        None => c,
+    }
+}
 
 fn recorded_grant() -> bool {
     setup::data_dir_for(TopologyClass::Local)
