@@ -169,6 +169,7 @@ struct Locations {
     /// else so a test hands in `None` and a mock rather than reaching the
     /// real `embarch-desk` and `claude` on the machine running it.
     desk: Option<Located>,
+    ui: Option<Located>,
     claude: Option<PathBuf>,
     runner: Box<dyn desk::Runner>,
     wsl: wsl_keepalive::Site,
@@ -183,6 +184,7 @@ impl Locations {
             home: std::env::var_os("HOME").map(PathBuf::from),
             state_path: state::state_path().ok(),
             desk: locate::locate_desk(),
+            ui: locate::locate_ui(),
             claude: locate::locate_claude(),
             runner: Box::new(desk::Real),
             wsl: wsl_keepalive::Site::detect(),
@@ -378,6 +380,11 @@ fn apply_plan(
         install_failed = true;
     }
 
+    let ui_steps = desk::install_ui(loc.ui.as_ref(), cfg!(target_os = "linux"), dry_run, loc.runner.as_ref());
+    if desk::report("embarch-ui:", &ui_steps, dry_run) {
+        install_failed = true;
+    }
+
     let keepalive_steps = wsl_keepalive::install(&loc.wsl, dry_run, loc.windows.as_ref());
     if !keepalive_steps.is_empty() && desk::report("WSL keep-alive:", &keepalive_steps, dry_run) {
         install_failed = true;
@@ -493,6 +500,11 @@ pub fn uninstall() -> i32 {
     );
     if desk::report("embarch-desk:", &desk_steps, false) {
         failed.push("desk");
+    }
+
+    let ui_steps = desk::uninstall_ui(locate::locate_ui().as_ref(), cfg!(target_os = "linux"), &desk::Real);
+    if desk::report("embarch-ui:", &ui_steps, false) {
+        failed.push("ui");
     }
 
     let keepalive_steps = wsl_keepalive::uninstall(&wsl_keepalive::Site::detect(), &wsl_keepalive::Real);
@@ -1000,6 +1012,7 @@ mod tests {
             home: Some(home.clone()),
             state_path: Some(sandbox.join("config").join("umbrella.toml")),
             desk: None,
+            ui: None,
             claude: None,
             runner: Box::new(desk::Real),
             wsl: wsl_keepalive::Site::NotWsl,
@@ -1080,6 +1093,7 @@ mod tests {
             home: None,
             state_path: Some(state_path.clone()),
             desk: None,
+            ui: None,
             claude: None,
             runner: Box::new(desk::Real),
             wsl: wsl_keepalive::Site::NotWsl,
@@ -1117,6 +1131,7 @@ mod tests {
             home: None,
             state_path: Some(state_path.clone()),
             desk: None,
+            ui: None,
             claude: None,
             runner: Box::new(desk::Real),
             wsl: wsl_keepalive::Site::NotWsl,

@@ -217,6 +217,14 @@ pub fn locate_desk() -> Option<Located> {
     choose_desk(std::env::var_os("EMBARCH_DESK_BIN").map(PathBuf::from), on_path("embarch-desk").map(|l| l.path), canonical)
 }
 
+pub fn locate_ui() -> Option<Located> {
+    let canonical = crate::install::canonical_bin_dir()
+        .ok()
+        .map(|d| d.join(native_name("embarch-ui")))
+        .filter(|p| p.is_file());
+    choose_desk(std::env::var_os("EMBARCH_UI_BIN").map(PathBuf::from), on_path("embarch-ui").map(|l| l.path), canonical)
+}
+
 fn choose_desk(env_override: Option<PathBuf>, on_path: Option<PathBuf>, canonical: Option<PathBuf>) -> Option<Located> {
     let (path, found_by) = if let Some(p) = env_override {
         (p, FoundBy::EnvVar)

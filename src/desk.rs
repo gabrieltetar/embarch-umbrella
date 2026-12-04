@@ -64,6 +64,7 @@ impl Step {
 
 const SERVICE: &str = "desk service";
 const PLUGIN_STEP: &str = "desk plugin";
+const UI_SERVICE: &str = "ui service";
 
 fn tail(text: &str) -> String {
     let t = text.trim();
@@ -120,6 +121,27 @@ pub fn uninstall(desk: Option<&Located>, claude: Option<&Path>, linux: bool, r: 
         },
     };
     vec![Step { name: SERVICE, outcome: service }, Step { name: PLUGIN_STEP, outcome: plugin }]
+}
+
+/// `setup`'s UI step (embarch-ui decision 101, umbrella decision 14): the same
+/// shape as the desk's service step, with `embarch-ui` located the same way.
+pub fn install_ui(ui: Option<&Located>, linux: bool, dry_run: bool, r: &dyn Runner) -> Vec<Step> {
+    let outcome = match ui {
+        None => Outcome::Skipped("embarch-ui not found (EMBARCH_UI_BIN, PATH, or the install directory)".into()),
+        Some(_) if !linux => Outcome::Skipped("the UI's service is a systemd user unit; this is not Linux".into()),
+        Some(_) if dry_run => Outcome::Done,
+        Some(u) => exec(r, &u.path, &["service", "install"], ""),
+    };
+    vec![Step { name: UI_SERVICE, outcome }]
+}
+
+pub fn uninstall_ui(ui: Option<&Located>, linux: bool, r: &dyn Runner) -> Vec<Step> {
+    let outcome = match ui {
+        None => Outcome::Skipped("embarch-ui not found".into()),
+        Some(_) if !linux => Outcome::Skipped("not Linux".into()),
+        Some(u) => exec(r, &u.path, &["service", "uninstall"], ""),
+    };
+    vec![Step { name: UI_SERVICE, outcome }]
 }
 
 fn exec(r: &dyn Runner, program: &Path, args: &[&str], hint: &str) -> Outcome {
@@ -266,5 +288,57 @@ mod tests {
         m.fail = vec!["service uninstall"];
         let steps = uninstall(Some(&desk()), None, true, &m);
         assert!(steps[0].failed());
+    }
+
+    fn ui() -> Located {
+        Located { path: PathBuf::from("/x/embarch-ui"), found_by: FoundBy::Path, windows_exe_from_wsl2: false }
+    }
+
+    #[test]
+    fn ui_found_runs_its_service_install() {
+        let m = Mock::new();
+        let steps = install_ui(Some(&ui()), true, false, &m);
+        assert_eq!(steps[0].outcome, Outcome::Done);
+        assert_eq!(*m.calls.borrow(), ["embarch-ui service install"]);
+    }
+
+    #[test]
+    fn ui_missing_is_skipped_by_name() {
+        let m = Mock::new();
+        let steps = install_ui(None, true, false, &m);
+        assert!(m.calls.borrow().is_empty());
+        assert!(!steps[0].failed());
+        let line = steps[0].render(false);
+        assert!(line.contains("ui service") && line.contains("embarch-ui not found") && line.contains("EMBARCH_UI_BIN"));
+    }
+
+    #[test]
+    fn ui_not_linux_and_dry_run_run_nothing() {
+        let m = Mock::new();
+        assert!(matches!(install_ui(Some(&ui()), false, false, &m)[0].outcome, Outcome::Skipped(_)));
+        assert!(install_ui(Some(&ui()), true, true, &m)[0].render(true).contains("would run"));
+        assert!(m.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn ui_install_failure_is_reported() {
+        let mut m = Mock::new();
+        m.fail = vec!["service install"];
+        assert!(install_ui(Some(&ui()), true, false, &m)[0].failed());
+    }
+
+    #[test]
+    fn ui_uninstall_runs_its_service_uninstall() {
+        let m = Mock::new();
+        let steps = uninstall_ui(Some(&ui()), true, &m);
+        assert_eq!(steps[0].outcome, Outcome::Done);
+        assert_eq!(*m.calls.borrow(), ["embarch-ui service uninstall"]);
+    }
+
+    #[test]
+    fn ui_uninstall_without_the_binary_is_skipped() {
+        let m = Mock::new();
+        assert!(matches!(uninstall_ui(None, true, &m)[0].outcome, Outcome::Skipped(_)));
+        assert!(m.calls.borrow().is_empty());
     }
 }
