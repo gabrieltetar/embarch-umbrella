@@ -2446,7 +2446,7 @@ fn git_object_known(repo_path: &Path, remote_version: &str) -> bool {
 
 /// `embarch-dev-bench` decision 25 / `embarch-umbrella`
 /// decision 19: compares the currently flashed dev-bench's
-/// `HelloAck.firmware_version` (over `GET /dev-bench/hello`,
+/// `HelloAck.dev_bench_version` (over `GET /dev-bench/hello`,
 /// `embarch-core`'s handshake-only endpoint — no `Study` involved)
 /// against `git describe` run against whichever local `embarch-dev-bench`
 /// checkout is configured. A mismatch means "you changed dev-bench firmware
@@ -2468,7 +2468,7 @@ fn git_object_known(repo_path: &Path, remote_version: &str) -> bool {
 /// `match`, which proves only that both were dirty on the same commit, not
 /// that the two diffs are the same.
 ///
-/// **A `firmware_version` git can't find is reported as that, not as an
+/// **A `dev_bench_version` git can't find is reported as that, not as an
 /// ordinary stale mismatch (decision 47).** `git describe`'s hash survives
 /// unchanged in the flashed firmware even after the checkout's history is
 /// later rewritten out from under it — a client-name scrub, say — so "not a
@@ -2529,7 +2529,7 @@ fn check_firmware_version(hello: &HelloOutcome, saved: &state::State) -> Check {
 
     match &ack.dev_bench_version {
         Some(remote) if *remote == local_version => with_code(
-            check(N, NAME, Status::Pass, format!("firmware_version '{remote}' matches {}", repo_path.display())),
+            check(N, NAME, Status::Pass, format!("dev_bench_version '{remote}' matches {}", repo_path.display())),
             "match",
         ),
         // The checkout is `X-dirty` and the bench was flashed from clean `X`:
@@ -2547,7 +2547,7 @@ fn check_firmware_version(hello: &HelloOutcome, saved: &state::State) -> Check {
                         NAME,
                         Status::Warn,
                         format!(
-                            "dev-bench reports firmware_version '{remote}', which matches HEAD of {}; \
+                            "dev-bench reports dev_bench_version '{remote}', which matches HEAD of {}; \
                              the checkout has uncommitted changes ('{local_version}'), which this check \
                              cannot tell apart from firmware you have not flashed",
                             repo_path.display()
@@ -2570,7 +2570,7 @@ fn check_firmware_version(hello: &HelloOutcome, saved: &state::State) -> Check {
                     NAME,
                     Status::Fail,
                     format!(
-                        "dev-bench reports firmware_version '{remote}', but {} is at '{local_version}'",
+                        "dev-bench reports dev_bench_version '{remote}', but {} is at '{local_version}'",
                         repo_path.display()
                     ),
                 ),
@@ -2589,7 +2589,7 @@ fn check_firmware_version(hello: &HelloOutcome, saved: &state::State) -> Check {
                     NAME,
                     Status::Fail,
                     format!(
-                        "dev-bench reports firmware_version '{remote}', which is not a commit, tag or reflog \
+                        "dev-bench reports dev_bench_version '{remote}', which is not a commit, tag or reflog \
                          entry in {} — its history no longer contains whatever was flashed (a rewrite, e.g. a \
                          scrub, is the likely cause), so this can't say how stale the build is",
                         repo_path.display()
@@ -4744,6 +4744,36 @@ mod tests {
         assert!(c.detail.contains("no dev_bench_version"), "{}", c.detail);
         assert!(c.detail.contains("embarch-core decision 108"), "{}", c.detail);
         assert!(c.fix.unwrap().contains("deploy-core"));
+    }
+
+    #[test]
+    fn check_13_verdicts_built_from_dev_bench_version_never_name_firmware_version() {
+        let dir = tempdir();
+        init_repo(dir.path());
+        let head = git_describe(dir.path()).unwrap();
+        let saved = state::State { dev_bench_repo_path: Some(dir.path().to_path_buf()), ..Default::default() };
+        let hello = |v: &str| {
+            HelloOutcome::Answered(HelloAck {
+                schema_version: Some(15),
+                compatible: Some(true),
+                dev_bench_version: Some(v.to_string()),
+                raw: "{}".to_string(),
+            })
+        };
+        let mut details = vec![check_firmware_version(&hello(&head), &saved).detail];
+        details.push(check_firmware_version(&hello("49958d34"), &saved).detail);
+        std::fs::write(dir.path().join("f.txt"), "2").unwrap();
+        git(dir.path(), &["add", "f.txt"]);
+        git(dir.path(), &["commit", "-q", "-m", "second"]);
+        details.push(check_firmware_version(&hello(&head), &saved).detail);
+        std::fs::write(dir.path().join("f.txt"), "dirty").unwrap();
+        let dirty_head = git_describe(dir.path()).unwrap();
+        let clean = dirty_head.strip_suffix("-dirty").unwrap().to_string();
+        details.push(check_firmware_version(&hello(&clean), &saved).detail);
+        for detail in details {
+            assert!(detail.contains("dev_bench_version"), "{detail}");
+            assert!(!detail.contains("firmware_version"), "{detail}");
+        }
     }
 
     #[test]
