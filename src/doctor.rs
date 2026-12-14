@@ -3600,7 +3600,7 @@ const CHECK_22_NUMBER: u8 = 22;
 
 fn check_agent_layer(records: &[crate::agent_layer::AgentLogin], api: Option<&Located>) -> Vec<Check> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
-    let plugins_dir = crate::install::canonical_bin_dir().ok().and_then(|b| b.parent().map(|r| r.join("plugins")));
+    let plugins_dir = crate::install::canonical_bin_dir().ok().and_then(|b| crate::install::plugins_dir_for(&b));
     crate::agent_check::verdicts(records, home.as_deref(), api.map(|a| a.path.as_path()), plugins_dir.as_deref())
         .into_iter()
         .map(agent_verdict_to_check)

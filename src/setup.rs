@@ -217,7 +217,7 @@ impl Locations {
     }
 
     fn plugins_dir(&self) -> Option<PathBuf> {
-        self.bin_dir.as_ref().and_then(|b| b.parent()).map(|root| root.join("plugins"))
+        self.bin_dir.as_deref().and_then(install::plugins_dir_for)
     }
 
     fn installed_api(&self) -> Option<PathBuf> {
@@ -295,7 +295,15 @@ fn install_this_platform(loc: &Locations, dry_run: bool) -> Vec<PathBuf> {
     if dry_run {
         let plan = install::plan_install(source_dir, bin_dir, loc.home.as_deref());
         println!("\n{}", plan.render());
+        if let (Some(src), Some(dst)) = (install::release_plugins(source_dir), install::plugins_dir_for(bin_dir)) {
+            println!("Would copy the release's Claude Code plugins, {}, to {}", src.display(), dst.display());
+        }
         return plan.destinations();
+    }
+    match install::install_plugins(source_dir, bin_dir) {
+        Ok(Some((dst, n))) => println!("\nCopied the release's Claude Code plugins ({n} files) to {}", dst.display()),
+        Ok(None) => {}
+        Err(e) => println!("\nCould not copy the release's Claude Code plugins: {e:#}"),
     }
 
     match install::install_into(source_dir, bin_dir, loc.home.as_deref()) {

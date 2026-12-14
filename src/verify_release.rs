@@ -637,6 +637,20 @@ mod tests {
     }
 
     #[test]
+    fn an_edited_rule_in_the_releases_plugins_folder_fails_the_check() {
+        let dir = tmp("plugins");
+        let rule = "plugins/embarch-api/rules/block-manual-bench-tools.md";
+        std::fs::create_dir_all(dir.join("plugins/embarch-api/rules")).unwrap();
+        std::fs::write(dir.join(rule), b"action: block").unwrap();
+        let mut files = BTreeMap::new();
+        files.insert(rule.to_string(), sha(b"action: block"));
+        assert_eq!(check_files(&dir, &files).unwrap(), 1);
+        std::fs::write(dir.join(rule), b"action: warn").unwrap();
+        assert!(matches!(check_files(&dir, &files), Err(VerifyError::FileMismatch { path, .. }) if path == rule));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn manifest_paths_must_stay_inside_the_folder() {
         let dir = tmp("paths");
         for bad in ["../outside", "/etc/passwd", "a/../../b", ""] {

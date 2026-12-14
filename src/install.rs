@@ -605,12 +605,80 @@ pub fn uninstall() -> Result<()> {
     remove_path_unix(&bin_dir)?;
 
     remove_binaries(&bin_dir)?;
+    if let Some(plugins) = plugins_dir_for(&bin_dir) {
+        remove_binaries(&plugins)?;
+    }
     Ok(())
+}
+
+pub const PLUGINS_DIR: &str = "plugins";
+
+pub fn plugins_dir_for(bin_dir: &Path) -> Option<PathBuf> {
+    bin_dir.parent().map(|root| root.join(PLUGINS_DIR))
+}
+
+pub fn release_plugins(source_dir: &Path) -> Option<PathBuf> {
+    let dir = source_dir.join(PLUGINS_DIR);
+    dir.join(".claude-plugin").join("marketplace.json").is_file().then_some(dir)
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> Result<usize> {
+    std::fs::create_dir_all(dst).with_context(|| format!("could not create {}", dst.display()))?;
+    let mut n = 0;
+    for entry in std::fs::read_dir(src).with_context(|| format!("could not read {}", src.display()))? {
+        let entry = entry?;
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            n += copy_tree(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to).with_context(|| format!("could not copy {}", entry.path().display()))?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+pub fn install_plugins(source_dir: &Path, bin_dir: &Path) -> Result<Option<(PathBuf, usize)>> {
+    let (Some(src), Some(dst)) = (release_plugins(source_dir), plugins_dir_for(bin_dir)) else {
+        return Ok(None);
+    };
+    if paths_refer_to_the_same_file(&src, &dst) {
+        return Ok(None);
+    }
+    let staging = dst.with_file_name(format!(".{PLUGINS_DIR}.new-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    let n = copy_tree(&src, &staging)?;
+    if dst.exists() {
+        std::fs::remove_dir_all(&dst).with_context(|| format!("could not remove the old {}", dst.display()))?;
+    }
+    std::fs::rename(&staging, &dst).with_context(|| format!("could not move {} into place", dst.display()))?;
+    Ok(Some((dst, n)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_release_plugins_folder_replaces_the_installed_one() {
+        let root = std::env::temp_dir().join(format!("umbrella-plugins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let archive = root.join("archive");
+        let bin = root.join("data").join("embarch").join("bin");
+        std::fs::create_dir_all(archive.join("plugins").join(".claude-plugin")).unwrap();
+        std::fs::create_dir_all(archive.join("plugins").join("embarch-api").join("rules")).unwrap();
+        std::fs::write(archive.join("plugins").join(".claude-plugin").join("marketplace.json"), "{}").unwrap();
+        std::fs::write(archive.join("plugins").join("embarch-api").join("rules").join("r.md"), "r").unwrap();
+        let old = root.join("data").join("embarch").join("plugins");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("stale.md"), "old").unwrap();
+        let (dst, n) = install_plugins(&archive, &bin).unwrap().unwrap();
+        assert_eq!((dst.clone(), n), (old.clone(), 2));
+        assert!(dst.join("embarch-api").join("rules").join("r.md").is_file());
+        assert!(!dst.join("stale.md").exists());
+        assert_eq!(install_plugins(&bin, &bin).unwrap(), None, "no plugins/ beside an installed binary");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn windows_uses_local_appdata() {

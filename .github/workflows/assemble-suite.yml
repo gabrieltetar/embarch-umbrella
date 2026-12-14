@@ -112,6 +112,12 @@ jobs:
             esac
           done
 
+          gh api "repos/gabrieltetar/embarch-api/tarball/${API_TAG}" > api-source.tar.gz
+          mkdir api-source
+          tar xzf api-source.tar.gz -C api-source --strip-components=1
+          python3 scripts/assemble-plugins.py --api-plugin api-source/plugin \
+            --marketplace .claude-plugin/marketplace.json --version "${SUITE_VERSION}" --out "dist/${name}"
+
           # `components` stays a map of name to tag, the shape `manifest.rs`
           # (doctor's check 1) reads; `commits` and `files` are siblings it
           # ignores. `files` covers every file of the archive but the manifest.
