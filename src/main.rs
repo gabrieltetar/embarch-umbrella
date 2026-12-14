@@ -7,6 +7,7 @@
 
 mod agent;
 mod agent_run;
+mod claude_cli;
 mod config;
 mod container_statement;
 mod desk;

@@ -4,21 +4,20 @@
 //! you don't own ends up with **nothing tracked modified**: the config lives
 //! in an `embarch/` folder excluded through `.git/info/exclude` (local to this
 //! clone, unlike a committed `.gitignore`), and the MCP server is registered
-//! at Claude Code's local scope rather than by writing a `.mcp.json`.
+//! at Claude Code's user scope rather than by writing a `.mcp.json`.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 
 use crate::agent::Runtime;
 use crate::agent_init;
+use crate::claude_cli;
 use crate::locate;
 
 const EXCLUDE_MARKER: &str = "# added by `embarch init`";
 const EXCLUDE_ENTRY: &str = "embarch/";
-const MCP_SERVER_NAME: &str = "embarch";
 
 /// The `embarch-hil` skill, read at build time from the one file
 /// `embarch-api/skills/embarch-hil/SKILL.md` through the sibling checkout the
@@ -646,28 +645,47 @@ fn remove_from_git_exclude(repo: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// Register the MCP server at local scope, or print the command if the
-/// `claude` CLI isn't available. Never writes a `.mcp.json` — that file is
-/// tracked, and this must not touch tracked files (decision 12).
-fn register_mcp(api: &Path, config: &Path) -> bool {
-    let args = [
-        "mcp".to_string(),
-        "add".to_string(),
-        MCP_SERVER_NAME.to_string(),
-        "--".to_string(),
-        api.to_string_lossy().into_owned(),
-        "--config".to_string(),
-        config.to_string_lossy().into_owned(),
-    ];
+fn mcp_steps(repo: &Path) -> Vec<claude_cli::McpStep> {
+    let config = claude_cli::read_first(&claude_cli::config_json_paths()).ok().map(|(_, v)| v);
+    claude_cli::plan_registration(config.as_ref(), repo)
+}
 
-    match Command::new("claude").args(&args).status() {
-        Ok(s) if s.success() => true,
-        _ => {
-            println!(
-                "  could not register it automatically — run this yourself:\n    claude {}",
-                args.join(" ")
-            );
-            false
+fn register_mcp(repo: &Path, dry_run: bool) {
+    println!("MCP server `{}`:", claude_cli::MCP_SERVER_NAME);
+    let steps = mcp_steps(repo);
+    let api = locate::locate_api(None).map(|l| l.path);
+    let lines = match locate::locate_claude() {
+        Some(program) => claude_cli::apply_registration(&claude_cli::Real { program }, None, &steps, api.as_deref(), dry_run),
+        None => vec![Err(format!(
+            "`claude` is not on PATH; once it is, run: {}",
+            claude_cli::add_user_command(&api.map(|a| a.display().to_string()).unwrap_or_else(|| "<path to embarch-api>".into()))
+        ))],
+    };
+    for line in lines {
+        match line {
+            Ok(l) => println!("  {l}"),
+            Err(l) => println!("  could not finish it automatically — {l}"),
+        }
+    }
+}
+
+fn unregister_legacy_mcp(repo: &Path) {
+    let steps: Vec<_> = mcp_steps(repo)
+        .into_iter()
+        .filter(|s| matches!(s, claude_cli::McpStep::RemoveLegacyLocal { .. }))
+        .collect();
+    if steps.is_empty() {
+        println!("No local-scope `{}` registration to remove; the user-scope `{}` serves every repo and stays", claude_cli::LEGACY_MCP_SERVER_NAME, claude_cli::MCP_SERVER_NAME);
+        return;
+    }
+    let Some(program) = locate::locate_claude() else {
+        println!("`claude` is not on PATH; remove the old registration from the repo with: claude {}", claude_cli::remove_legacy_local_args().join(" "));
+        return;
+    };
+    for line in claude_cli::apply_registration(&claude_cli::Real { program }, None, &steps, None, false) {
+        match line {
+            Ok(l) => println!("{l}"),
+            Err(l) => println!("Could not unregister it — {l}"),
         }
     }
 }
@@ -832,19 +850,7 @@ fn init_repo(uninstall: bool, dry_run: bool) -> i32 {
 
         skill_step(&repo);
 
-        print!("Registering the MCP server for this repo... ");
-        match locate::locate_api(None) {
-            Some(api) => {
-                if register_mcp(&api.path, &config_path) {
-                    println!("done");
-                }
-            }
-            None => println!(
-                "\n  embarch-api not found — register it once you have it:\n    \
-                 claude mcp add {MCP_SERVER_NAME} -- <path to embarch-api> --config {}",
-                config_path.display()
-            ),
-        }
+        register_mcp(&repo, false);
 
         println!("\n{} has no chip/build_command to edit — both are resolved live, per call.", config_path.display());
         for w in &scaffold.warnings {
@@ -942,19 +948,7 @@ fn init_repo(uninstall: bool, dry_run: bool) -> i32 {
 
     skill_step(&repo);
 
-    print!("Registering the MCP server for this repo... ");
-    match locate::locate_api(None) {
-        Some(api) => {
-            if register_mcp(&api.path, &config_path) {
-                println!("done");
-            }
-        }
-        None => println!(
-            "\n  embarch-api not found — register it once you have it:\n    \
-             claude mcp add {MCP_SERVER_NAME} -- <path to embarch-api> --config {}",
-            config_path.display()
-        ),
-    }
+    register_mcp(&repo, false);
 
     println!("\nBefore this works, edit {}:", config_path.display());
     println!("  - set `chip` to your probe-rs target name (it's CHANGE-ME right now)");
@@ -984,11 +978,12 @@ fn missing_pieces(repo: &Path) -> Vec<String> {
 }
 
 /// `init` on a repo whose config exists: install what is missing, leave the
-/// config and the MCP registration alone, exit `0` (decision 60).
+/// config alone, exit `0` (decision 60).
 fn complete_existing(repo: &Path, config_path: &Path) -> i32 {
     println!("{} already exists — leaving it alone.", config_path.display());
+    register_mcp(repo, false);
     if missing_pieces(repo).is_empty() {
-        println!("Nothing to add: this repo already has everything `init` installs.");
+        println!("Nothing else to add: this repo already has everything `init` installs.");
         return 0;
     }
     match add_to_git_exclude(repo) {
@@ -997,7 +992,6 @@ fn complete_existing(repo: &Path, config_path: &Path) -> i32 {
         Err(e) => println!("Could not update .git/info/exclude: {e:#}"),
     }
     skill_step(repo);
-    println!("The MCP registration was not checked; if the agent lacks the server, run `claude mcp add {MCP_SERVER_NAME} -- <path to embarch-api> --config {}`.", config_path.display());
     0
 }
 
@@ -1006,9 +1000,10 @@ fn print_completion_plan(repo: &Path, config_path: &Path) -> i32 {
     println!("Repo: {}", repo.display());
     println!("Dry run — nothing will be written or removed.");
     println!("{} already exists — it would be left alone.", config_path.display());
+    register_mcp(repo, true);
     let missing = missing_pieces(repo);
     if missing.is_empty() {
-        println!("Nothing to add: this repo already has everything `init` installs.");
+        println!("Nothing else to add: this repo already has everything `init` installs.");
     }
     for m in missing {
         println!("Would add {m}");
@@ -1026,9 +1021,13 @@ fn print_plan(repo: &Path, uninstall: bool) -> i32 {
     let exclude = if uninstall { "remove from" } else { "add to" };
     println!("Would {exclude} .git/info/exclude: {EXCLUDE_ENTRY}, {SKILL_EXCLUDE_ENTRY}");
     if uninstall {
-        println!("Would run: claude mcp remove {MCP_SERVER_NAME}");
+        println!(
+            "Would remove a local-scope `{}` registration under the repo, if there is one; the user-scope `{}` stays",
+            claude_cli::LEGACY_MCP_SERVER_NAME,
+            claude_cli::MCP_SERVER_NAME
+        );
     } else {
-        println!("Would register the MCP server: claude mcp add {MCP_SERVER_NAME} -- <embarch-api> --config <embarch.toml>");
+        register_mcp(repo, true);
     }
     0
 }
@@ -1057,13 +1056,7 @@ fn uninit(repo: &Path) -> i32 {
         Err(e) => println!("Could not remove the embarch-hil skill: {e:#}"),
     }
 
-    match Command::new("claude")
-        .args(["mcp", "remove", MCP_SERVER_NAME])
-        .status()
-    {
-        Ok(s) if s.success() => println!("Unregistered the MCP server"),
-        _ => println!("Could not unregister the MCP server — run: claude mcp remove {MCP_SERVER_NAME}"),
-    }
+    unregister_legacy_mcp(repo);
 
     0
 }

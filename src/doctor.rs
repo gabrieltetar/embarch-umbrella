@@ -1489,7 +1489,8 @@ fn check_artifact_paths(projects: &[ProjectConfig]) -> Check {
 
 // ---- check 10: the MCP server is registered *and* answers --------------------
 
-const MCP_SERVER_NAME: &str = "embarch";
+const MCP_SERVER_NAME: &str = crate::claude_cli::MCP_SERVER_NAME;
+const LEGACY_MCP_SERVER_NAME: &str = crate::claude_cli::LEGACY_MCP_SERVER_NAME;
 
 /// How long the registered command gets to come up and answer one
 /// `initialize`. Short on purpose: `doctor` is already the heavy command
@@ -1523,9 +1524,7 @@ enum McpRegistration {
     NotRegistered { looked_in: String },
     /// Registered, and the entry named a command this check can spawn.
     Registered {
-        /// The name it is registered under. **Not assumed to be
-        /// [`MCP_SERVER_NAME`]** — decision 40; the registration that works on
-        /// the reference machine is filed under a different key.
+        /// The name it is registered under.
         name: String,
         scope: &'static str,
         command: String,
@@ -1559,22 +1558,8 @@ enum HandshakeOutcome {
 
 /// The binary a registration must name for this check to claim it, whatever
 /// key it is filed under. **The name is the weak half of the identity and the
-/// command is the strong half** (decision 40): the registration that works on
-/// the reference machine is `embarch-api`, not [`MCP_SERVER_NAME`], and
-/// reporting *not registered* beside a server the same session is using was
-/// worse than no check.
+/// command is the strong half** (decision 40).
 const MCP_SERVER_BINARY: &str = "embarch-api";
-
-/// Where the agent CLI keeps what it was told to register.
-///
-/// **Observed, not assumed** (2026-09-05, Claude Code 2.1.261): one
-/// `~/.claude.json`, whose `projects.<absolute cwd>.mcpServers` map carries
-/// `command` and `args` already structured. `claude mcp get`'s human output
-/// carries neither and has no `--json`, which is what decision 40 replaced.
-fn claude_config_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(PathBuf::from(home).join(".claude.json"))
-}
 
 fn entry_command(entry: &serde_json::Value) -> Option<&str> {
     entry.get("command")?.as_str().filter(|c| !c.is_empty())
@@ -1620,7 +1605,7 @@ fn find_registration(config: &serde_json::Value, cwd: &Path) -> McpRegistration 
             .iter()
             .find(|(k, _)| k.as_str() == MCP_SERVER_NAME)
             .or_else(|| servers.iter().find(|(_, v)| names_our_binary(v)))
-            .or_else(|| servers.iter().find(|(k, _)| k.as_str() == MCP_SERVER_BINARY));
+            .or_else(|| servers.iter().find(|(k, _)| k.as_str() == LEGACY_MCP_SERVER_NAME));
         let Some((name, entry)) = pick else { continue };
 
         return match entry_command(entry) {
@@ -1655,18 +1640,13 @@ fn find_registration(config: &serde_json::Value, cwd: &Path) -> McpRegistration 
 }
 
 fn mcp_registration(cwd: &Path) -> McpRegistration {
-    let Some(path) = claude_config_path() else {
-        return McpRegistration::NoCli {
-            why: "neither HOME nor USERPROFILE is set, so there is nowhere to look".to_string(),
-        };
-    };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) => return McpRegistration::NoCli { why: format!("no readable {} ({e})", path.display()) },
-    };
-    match serde_json::from_str::<serde_json::Value>(&text) {
-        Ok(v) => find_registration(&v, cwd),
-        Err(e) => McpRegistration::NoCli { why: format!("{} did not parse as JSON ({e})", path.display()) },
+    mcp_registration_in(&crate::claude_cli::config_json_paths(), cwd)
+}
+
+fn mcp_registration_in(paths: &[PathBuf], cwd: &Path) -> McpRegistration {
+    match crate::claude_cli::read_first(paths) {
+        Ok((_, v)) => find_registration(&v, cwd),
+        Err(why) => McpRegistration::NoCli { why },
     }
 }
 
@@ -1908,12 +1888,15 @@ fn registered_api_command(reg: &McpRegistration) -> Option<PathBuf> {
 }
 
 fn check_mcp(config_path: Option<&Path>, api: Option<&Located>, reg: &McpRegistration) -> Check {
-    let register_fix = format!(
-        "claude mcp add {MCP_SERVER_NAME} -- {} --config {}",
-        api.map(|a| a.path.display().to_string()).unwrap_or_else(|| "<path to embarch-api>".to_string()),
-        config_path.map(|p| p.display().to_string()).unwrap_or_else(|| "<repo>/embarch/embarch.toml".to_string()),
+    let register_fix = crate::claude_cli::add_user_command(
+        &api.map(|a| a.path.display().to_string()).unwrap_or_else(|| "<path to embarch-api>".to_string()),
     );
 
+    if let McpRegistration::Registered { name, scope, args, .. } = reg {
+        if config_path.is_none() && !args.iter().any(|a| a == "--config") {
+            return judge_no_repo_here(name, scope);
+        }
+    }
     let handshake = match reg {
         McpRegistration::Registered { command, args, env, .. } => {
             Some(mcp_initialize(command, args, env, MCP_HANDSHAKE_TIMEOUT))
@@ -1921,6 +1904,23 @@ fn check_mcp(config_path: Option<&Path>, api: Option<&Located>, reg: &McpRegistr
         _ => None,
     };
     judge_mcp(reg, handshake.as_ref(), &register_fix)
+}
+
+fn judge_no_repo_here(name: &str, scope: &str) -> Check {
+    with_code(
+        with_fix(
+            check(
+                10,
+                "MCP server registered and answering",
+                Status::Warn,
+                format!(
+                    "registered as `{name}` ({scope} scope) with no --config: it reads the embarch/embarch.toml at or above the session's folder, and there is none above this one, so the handshake was not attempted"
+                ),
+            ),
+            "run `embarch doctor` from inside a firmware repo that has embarch/embarch.toml to test the handshake".to_string(),
+        ),
+        "no-repo-here",
+    )
 }
 
 // ---- /dev-bench/hello, fetched once for checks 11 and 13 --------------------
@@ -5428,7 +5428,7 @@ mod tests {
             "projects": {
                 "/repo": {
                     "mcpServers": {
-                        "embarch-api": {
+                        "bench": {
                             "command": "/home/u/.local/bin/embarch-api",
                             "args": ["--config", "/repo/embarch/embarch.toml"],
                         }
@@ -5446,7 +5446,7 @@ mod tests {
     fn a_registration_under_another_name_is_found_by_the_binary_it_names() {
         match find_registration(&sample_config(), Path::new("/repo")) {
             McpRegistration::Registered { name, scope, command, args, env } => {
-                assert_eq!(name, "embarch-api");
+                assert_eq!(name, "bench");
                 assert_eq!(scope, "local");
                 assert_eq!(command, "/home/u/.local/bin/embarch-api");
                 assert_eq!(args, vec!["--config".to_string(), "/repo/embarch/embarch.toml".to_string()]);
@@ -5459,13 +5459,54 @@ mod tests {
     /// A `.exe` suffix and a Windows path still name the same binary, and the
     /// canonical name outranks a match on the command.
     #[test]
+    fn the_login_folders_file_is_read_before_the_home_one() {
+        let dir = std::env::temp_dir().join(format!("umbrella-check10-{}", std::process::id()));
+        let login = dir.join("login-a");
+        std::fs::create_dir_all(&login).unwrap();
+        std::fs::write(
+            login.join(".claude.json"),
+            r#"{"mcpServers": {"embarch-api": {"command": "/b/embarch-api"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join(".claude.json"), r#"{"mcpServers": {}}"#).unwrap();
+        let paths = crate::claude_cli::config_json_candidates(Some(login.as_os_str()), Some(dir.as_os_str()));
+        match mcp_registration_in(&paths, Path::new("/repo")) {
+            McpRegistration::Registered { name, scope, .. } => assert_eq!((name.as_str(), scope), ("embarch-api", "user")),
+            other => panic!("expected Registered, got {other:?}"),
+        }
+        std::fs::remove_file(login.join(".claude.json")).unwrap();
+        assert!(matches!(mcp_registration_in(&paths, Path::new("/repo")), McpRegistration::NotRegistered { .. }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_old_init_name_is_still_found() {
+        let config = serde_json::json!({ "projects": { "/r": { "mcpServers": { "embarch": { "command": "/b/other-name" } } } } });
+        assert!(matches!(find_registration(&config, Path::new("/r")), McpRegistration::Registered { name, .. } if name == "embarch"));
+    }
+
+    #[test]
+    fn a_user_registration_without_config_outside_a_repo_is_a_warn_not_a_failed_handshake() {
+        let reg = McpRegistration::Registered {
+            name: MCP_SERVER_NAME.to_string(),
+            scope: "user",
+            command: "/no/such/embarch-api".to_string(),
+            args: Vec::new(),
+            env: Vec::new(),
+        };
+        let c = check_mcp(None, None, &reg);
+        assert_eq!(c.status, Status::Warn);
+        assert_eq!(c.code, Some("no-repo-here"));
+    }
+
+    #[test]
     fn the_canonical_name_wins_over_a_command_match() {
         let config = serde_json::json!({
             "projects": {
                 "C:\\repo": {
                     "mcpServers": {
-                        "embarch-api": { "command": "C:\\bin\\embarch-api.exe" },
-                        "embarch": { "command": "C:\\bin\\embarch-api.exe", "args": ["--config", "c.toml"] },
+                        "embarch": { "command": "C:\\bin\\embarch-api.exe" },
+                        "embarch-api": { "command": "C:\\bin\\embarch-api.exe", "args": ["--config", "c.toml"] },
                     }
                 }
             }
