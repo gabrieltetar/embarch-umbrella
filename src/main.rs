@@ -6,6 +6,7 @@
 //! and dogfooding the guide are what remains.
 
 mod agent;
+mod agent_check;
 mod agent_layer;
 mod agent_run;
 mod claude_cli;
@@ -42,7 +43,7 @@ use clap::{Parser, Subcommand};
 /// `schema_version` on every `--json` object `embarch` emits (`status`, `doctor`).
 /// Hand-bumped when either object's shape changes; the umbrella's own counter,
 /// not `embarch-api`'s (`embarch-umbrella` decision 11, after `embarch-api` 24).
-pub const JSON_SCHEMA_VERSION: u32 = 1;
+pub const JSON_SCHEMA_VERSION: u32 = 2;
 
 use embarch_topology::software::{winner, Attempt, ProbeOutcome, DEFAULT_CORE_PORT};
 
@@ -782,8 +783,8 @@ mod tests {
             keys,
             ["attempts", "authorized", "base_url", "probes", "reachable", "schema_version", "success", "topology"]
         );
-        assert_eq!(v["schema_version"], 1);
-        assert_eq!(JSON_SCHEMA_VERSION, 1, "bump the pinned shape tests with the constant");
+        assert_eq!(v["schema_version"], 2);
+        assert_eq!(JSON_SCHEMA_VERSION, 2, "bump the pinned shape tests with the constant");
         assert_eq!(v["success"], true);
     }
 

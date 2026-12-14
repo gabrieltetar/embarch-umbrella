@@ -86,6 +86,7 @@ pub struct Check {
     /// Not every path a check mentions — check 16's per-project build-dir
     /// roots are several and stay in `detail`.
     pub path: Option<String>,
+    pub login: Option<String>,
 }
 
 fn check(n: u8, name: &'static str, status: Status, detail: impl Into<String>) -> Check {
@@ -97,6 +98,7 @@ fn check(n: u8, name: &'static str, status: Status, detail: impl Into<String>) -
         fix: None,
         code: None,
         path: None,
+        login: None,
     }
 }
 
@@ -3575,6 +3577,7 @@ pub async fn doctor(json: bool, config_flag: Option<&Path>) -> i32 {
     if matches!(crate::wsl_keepalive::Site::detect(), crate::wsl_keepalive::Site::Wsl(_)) {
         checks.push(check_wsl_keepalive(&crate::wsl_keepalive::Real));
     }
+    checks.extend(check_agent_layer(&saved.agent_logins, api.as_ref()));
 
     let any_fail = checks.iter().any(|c| c.status == Status::Fail);
 
@@ -3593,6 +3596,28 @@ pub async fn doctor(json: bool, config_flag: Option<&Path>) -> i32 {
 
 const CHECK_20_NUMBER: u8 = 20;
 const CHECK_21_NUMBER: u8 = 21;
+const CHECK_22_NUMBER: u8 = 22;
+
+fn check_agent_layer(records: &[crate::agent_layer::AgentLogin], api: Option<&Located>) -> Vec<Check> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    let plugins_dir = crate::install::canonical_bin_dir().ok().and_then(|b| b.parent().map(|r| r.join("plugins")));
+    crate::agent_check::verdicts(records, home.as_deref(), api.map(|a| a.path.as_path()), plugins_dir.as_deref())
+        .into_iter()
+        .map(agent_verdict_to_check)
+        .collect()
+}
+
+fn agent_verdict_to_check(v: crate::agent_check::Verdict) -> Check {
+    let status = match v.level {
+        crate::agent_check::Level::Pass => Status::Pass,
+        crate::agent_check::Level::Warn => Status::Warn,
+        crate::agent_check::Level::Fail => Status::Fail,
+    };
+    let mut c = with_code(check(CHECK_22_NUMBER, crate::agent_check::NAME, status, v.detail), v.code);
+    c.fix = v.fix;
+    c.login = v.login;
+    c
+}
 
 fn check_wsl_keepalive(host: &dyn crate::wsl_keepalive::Host) -> Check {
     let (status, code, detail, fix) = crate::wsl_keepalive::judge(crate::wsl_keepalive::presence(host));
@@ -4040,6 +4065,7 @@ fn render_json(checks: &[Check], any_fail: bool) -> String {
                 "fix": c.fix,
                 "code": c.code,
                 "path": c.path,
+                "login": c.login,
             })
         })
         .collect();
@@ -4094,8 +4120,19 @@ mod tests {
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(keys, ["checks", "schema_version", "success"]);
-        assert_eq!(v["schema_version"], 1);
-        assert_eq!(crate::JSON_SCHEMA_VERSION, 1, "bump the pinned shape tests with the constant");
+        assert_eq!(v["schema_version"], 2);
+        assert_eq!(crate::JSON_SCHEMA_VERSION, 2, "bump the pinned shape tests with the constant");
+    }
+
+    #[test]
+    fn every_check_object_carries_a_login_key() {
+        let c = agent_verdict_to_check(crate::agent_check::no_login_recorded());
+        let v: serde_json::Value = serde_json::from_str(&render_json(&[c, check(1, "x", Status::Pass, "y")], false)).unwrap();
+        assert_eq!(v["checks"][0]["n"], 22);
+        assert_eq!(v["checks"][0]["code"], "no-login-recorded");
+        assert!(v["checks"][0]["fix"].as_str().unwrap().starts_with("embarch setup --agent-layer-only"));
+        assert_eq!(v["checks"][0]["login"], serde_json::Value::Null);
+        assert!(v["checks"][1].as_object().unwrap().contains_key("login"));
     }
 
     /// The four-file split (`embarch.md` §6) deleted `design.md` and every
