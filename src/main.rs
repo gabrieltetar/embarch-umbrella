@@ -24,6 +24,8 @@ mod fingerprint_copies;
 mod fingerprints;
 mod install_core_linux;
 mod install_core_win;
+mod json_ordered;
+mod permissions;
 mod locate;
 mod revoke_grant;
 mod manifest;

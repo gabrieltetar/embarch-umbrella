@@ -17,6 +17,7 @@ use crate::desk;
 use crate::env;
 use crate::install;
 use crate::locate::{self, FoundBy, Located};
+use crate::permissions;
 use crate::state::{self, State};
 use crate::wsl_keepalive;
 
@@ -240,7 +241,7 @@ fn wanted_plugins(loc: &Locations, api: Option<&std::path::Path>) -> Vec<agent_l
 
 fn agent_layer_step(loc: &Locations, recorded: &[agent_layer::AgentLogin], dry_run: bool) -> (Vec<agent_layer::AgentLogin>, bool) {
     let mut records = recorded.to_vec();
-    println!("\nClaude Code agent layer (plugins, the embarch-api MCP server):");
+    println!("\nClaude Code agent layer (plugins, the embarch-api MCP server, the permission split):");
     let Some(cli) = loc.agent.cli.as_deref() else {
         println!("  skipped — `claude` is not on PATH; once it is, re-run `embarch setup`");
         return (records, false);
@@ -255,15 +256,20 @@ fn agent_layer_step(loc: &Locations, recorded: &[agent_layer::AgentLogin], dry_r
     let managed_root = plugins_dir.as_deref().and_then(std::path::Path::parent);
     let api = loc.installed_api();
     let wanted = wanted_plugins(loc, api.as_deref());
+    let split = api.as_deref().map(permissions::read_split);
     let mut failed = false;
     for login in &logins {
-        let seen = agent_layer::read_seen(&agent_layer::files_for(login, &home));
+        let files = agent_layer::files_for(login, &home);
+        let seen = agent_layer::read_seen(&files);
         let actions = agent_layer::plan(&seen, &source, managed_root, &wanted, api.as_deref());
-        let lines = if dry_run {
-            agent_layer::apply(cli, login, &actions, api.as_deref(), true, &mut agent_layer::AgentLogin::default())
-        } else {
-            agent_layer::apply(cli, login, &actions, api.as_deref(), false, agent_layer::record_for(&mut records, login))
-        };
+        let mut scratch = agent_layer::AgentLogin::default();
+        let record = if dry_run { &mut scratch } else { agent_layer::record_for(&mut records, login) };
+        let mut lines = agent_layer::apply(cli, login, &actions, api.as_deref(), dry_run, record);
+        match &split {
+            Some(Ok(split)) => lines.extend(agent_layer::apply_permissions(&files.settings, split, dry_run, record)),
+            Some(Err(why)) => lines.push(agent_layer::Line { failed: true, text: format!("permission split: {why}") }),
+            None => lines.push(agent_layer::Line { failed: false, text: "permission split: skipped — embarch-api not found".to_string() }),
+        }
         failed |= agent_layer::render(login, &lines);
     }
     (records, failed)
@@ -341,10 +347,14 @@ fn uninstall_agent_layer_from(saved: &State) -> bool {
         eprintln!("  `claude` is not on PATH, so nothing setup added to a login was removed");
         return false;
     };
+    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) else {
+        eprintln!("  neither HOME nor USERPROFILE is set, so the default login's files cannot be found");
+        return false;
+    };
     let cli = claude_cli::Real { program };
     let mut remaining = Vec::new();
     for record in &saved.agent_logins {
-        let lines = agent_layer::uninstall(&cli, record);
+        let lines = agent_layer::uninstall(&cli, record, &home);
         if agent_layer::render(&record.login(), &lines) {
             remaining.push(record.clone());
         }

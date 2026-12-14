@@ -25,6 +25,8 @@ pub struct AgentLogin {
     pub mcp_registered: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions_added: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions_created: Vec<String>,
 }
 
 impl AgentLogin {
@@ -326,9 +328,46 @@ pub fn apply(cli: &dyn Cli, login: &Login, actions: &[Action], api: Option<&Path
     lines
 }
 
-pub fn uninstall(cli: &dyn Cli, record: &AgentLogin) -> Vec<Line> {
+pub fn apply_permissions(settings: &Path, split: &crate::permissions::Split, dry_run: bool, record: &mut AgentLogin) -> Vec<Line> {
+    let m = match crate::permissions::apply_file(settings, split, dry_run) {
+        Ok(m) => m,
+        Err(e) => return vec![Line { failed: true, text: format!("permission split: {e}") }],
+    };
+    let mut lines = Vec::new();
+    if let Some(why) = m.blocked {
+        lines.push(ok(format!("permission split: not written — {why}")));
+        return lines;
+    }
+    let count = |class: &str| m.added.iter().filter(|a| a.starts_with(&format!("{class}:"))).count();
+    lines.push(ok(match (m.added.is_empty(), dry_run) {
+        (true, _) => "permission split: already in place".to_string(),
+        (false, true) => format!("would add {} allow and {} ask rules to {}", count("allow"), count("ask"), settings.display()),
+        (false, false) => format!("added {} allow and {} ask rules to {}", count("allow"), count("ask"), settings.display()),
+    }));
+    for d in m.differences {
+        lines.push(ok(format!("permission split: {d}")));
+    }
+    if !dry_run {
+        for a in m.added {
+            push_once(&mut record.permissions_added, &a);
+        }
+        for c in m.created {
+            push_once(&mut record.permissions_created, &c);
+        }
+    }
+    lines
+}
+
+pub fn uninstall(cli: &dyn Cli, record: &AgentLogin, home: &Path) -> Vec<Line> {
     let login = record.login();
     let mut lines = Vec::new();
+    if !record.permissions_added.is_empty() || !record.permissions_created.is_empty() {
+        let settings = files_for(&login, home).settings;
+        lines.push(line_of(
+            crate::permissions::remove_file(&settings, &record.permissions_added, &record.permissions_created)
+                .map(|n| format!("removed {n} permission rule(s) setup added to {}", settings.display())),
+        ));
+    }
     for id in &record.plugins_installed {
         lines.push(line_of(run(cli, &login, &["plugin", "uninstall", id, "--json"]).map(|_| format!("uninstalled {id}"))));
     }
@@ -549,7 +588,7 @@ mod tests {
         let mut records = Vec::new();
         run_setup(&fake, std::slice::from_ref(&a), &mut records);
         fake.calls.borrow_mut().clear();
-        let lines = uninstall(&fake, &records[0]);
+        let lines = uninstall(&fake, &records[0], Path::new("/h"));
         assert!(lines.iter().all(|l| !l.failed));
         assert_eq!(
             *fake.calls.borrow(),
@@ -560,7 +599,7 @@ mod tests {
                 "[/h/.claude-a] plugin marketplace remove embarch --json",
             ]
         );
-        assert!(uninstall(&fake, &AgentLogin::default())[0].text.contains("nothing setup added"));
+        assert!(uninstall(&fake, &AgentLogin::default(), Path::new("/h"))[0].text.contains("nothing setup added"));
     }
 
     #[test]
