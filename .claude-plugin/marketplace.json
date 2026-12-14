@@ -22,15 +22,6 @@
         "path": "plugin"
       },
       "description": "Promptu: every write into Claude Code's auto memory is checked — a kind on each memory, a review date on status, a source on references, index lines of 150 characters under a domain header — warn mode first. Needs the promptu binary on PATH."
-    },
-    {
-      "name": "embarch-chat",
-      "source": {
-        "source": "git-subdir",
-        "url": "https://github.com/gabrieltetar/embarch-chat.git",
-        "path": "plugin"
-      },
-      "description": "Generic EmbArch commands and skills: repo setup, and the build, flash and verify loop."
     }
   ]
 }

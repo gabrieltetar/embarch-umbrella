@@ -20,9 +20,9 @@ const EXCLUDE_MARKER: &str = "# added by `embarch init`";
 const EXCLUDE_ENTRY: &str = "embarch/";
 
 /// The `embarch-hil` skill, read at build time from the one file
-/// `embarch-api/skills/embarch-hil/SKILL.md` through the sibling checkout the
+/// `embarch-api/plugin/skills/embarch-hil/SKILL.md` through the sibling checkout the
 /// crate already needs (`embarch-umbrella` decision 59). There is no copy to drift.
-pub(crate) const SKILL_TEXT: &str = include_str!("../../embarch-api/skills/embarch-hil/SKILL.md");
+pub(crate) const SKILL_TEXT: &str = include_str!("../../embarch-api/plugin/skills/embarch-hil/SKILL.md");
 /// Where the agent CLI reads a project's skills, relative to the repo root.
 const SKILL_DIR_REL: &str = ".claude/skills/embarch-hil";
 const SKILL_EXCLUDE_ENTRY: &str = ".claude/skills/embarch-hil/";
@@ -1340,7 +1340,7 @@ mod tests {
     #[test]
     fn the_installed_skill_is_what_embarch_api_ships() {
         let upstream = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../embarch-api/skills/embarch-hil/SKILL.md");
+            .join("../embarch-api/plugin/skills/embarch-hil/SKILL.md");
         let shipped = fs::read_to_string(&upstream).unwrap_or_else(|e| {
             panic!("could not read {} (sibling missing beside this checkout?): {e}", upstream.display())
         });
