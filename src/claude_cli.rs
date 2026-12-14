@@ -93,11 +93,19 @@ pub fn plan_registration(config: Option<&Value>, repo: &Path) -> Vec<McpStep> {
             }
         }
     }
-    match config.and_then(user_servers).and_then(|s| s.get(MCP_SERVER_NAME)) {
-        Some(entry) => steps.push(McpStep::UserPresent { pinned: pinned_config(entry) }),
-        None => steps.push(McpStep::AddUser),
-    }
+    steps.push(user_registration(config));
     steps
+}
+
+pub fn user_registration(config: Option<&Value>) -> McpStep {
+    match config.and_then(user_servers).and_then(|s| s.get(MCP_SERVER_NAME)) {
+        Some(entry) => McpStep::UserPresent { pinned: pinned_config(entry) },
+        None => McpStep::AddUser,
+    }
+}
+
+pub fn remove_user_args() -> Vec<String> {
+    vec!["mcp".into(), "remove".into(), "--scope".into(), "user".into(), MCP_SERVER_NAME.into()]
 }
 
 pub fn add_user_args(api: &Path) -> Vec<String> {
@@ -123,10 +131,28 @@ pub fn add_user_command(api: &str) -> String {
 pub struct Out {
     pub ok: bool,
     pub text: String,
+    pub stdout: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Login {
+    Inherit,
+    Default,
+    Dir(PathBuf),
+}
+
+impl Login {
+    pub fn label(&self) -> String {
+        match self {
+            Login::Inherit => "this shell's login".to_string(),
+            Login::Default => "the default login (no CLAUDE_CONFIG_DIR)".to_string(),
+            Login::Dir(d) => d.display().to_string(),
+        }
+    }
 }
 
 pub trait Cli {
-    fn claude(&self, config_dir: Option<&Path>, cwd: Option<&Path>, args: &[String]) -> std::io::Result<Out>;
+    fn claude(&self, login: &Login, cwd: Option<&Path>, args: &[String]) -> std::io::Result<Out>;
 }
 
 pub struct Real {
@@ -134,18 +160,25 @@ pub struct Real {
 }
 
 impl Cli for Real {
-    fn claude(&self, config_dir: Option<&Path>, cwd: Option<&Path>, args: &[String]) -> std::io::Result<Out> {
+    fn claude(&self, login: &Login, cwd: Option<&Path>, args: &[String]) -> std::io::Result<Out> {
         let mut c = Command::new(&self.program);
         c.args(args);
-        if let Some(dir) = config_dir {
-            c.env(CONFIG_DIR_ENV, dir);
+        match login {
+            Login::Inherit => {}
+            Login::Default => {
+                c.env_remove(CONFIG_DIR_ENV);
+            }
+            Login::Dir(dir) => {
+                c.env(CONFIG_DIR_ENV, dir);
+            }
         }
         if let Some(cwd) = cwd {
             c.current_dir(cwd);
         }
         let o = c.output()?;
-        let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-        Ok(Out { ok: o.status.success(), text })
+        let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
+        let text = format!("{stdout}{}", String::from_utf8_lossy(&o.stderr));
+        Ok(Out { ok: o.status.success(), text, stdout })
     }
 }
 
@@ -154,8 +187,8 @@ pub fn last_line(text: &str) -> String {
     if t.is_empty() { "no output".into() } else { t.lines().last().unwrap_or("").to_string() }
 }
 
-pub fn run_line(cli: &dyn Cli, config_dir: Option<&Path>, cwd: Option<&Path>, args: &[String]) -> Result<(), String> {
-    match cli.claude(config_dir, cwd, args) {
+pub fn run_line(cli: &dyn Cli, login: &Login, cwd: Option<&Path>, args: &[String]) -> Result<(), String> {
+    match cli.claude(login, cwd, args) {
         Ok(o) if o.ok => Ok(()),
         Ok(o) => Err(format!("`claude {}` exited non-zero ({})", args.join(" "), last_line(&o.text))),
         Err(e) => Err(format!("could not run `claude {}`: {e}", args.join(" "))),
@@ -164,7 +197,7 @@ pub fn run_line(cli: &dyn Cli, config_dir: Option<&Path>, cwd: Option<&Path>, ar
 
 pub fn apply_registration(
     cli: &dyn Cli,
-    config_dir: Option<&Path>,
+    login: &Login,
     steps: &[McpStep],
     api: Option<&Path>,
     dry_run: bool,
@@ -177,7 +210,7 @@ pub fn apply_registration(
                 if dry_run {
                     Ok(format!("would have {what}"))
                 } else {
-                    run_line(cli, config_dir, Some(dir), &remove_legacy_local_args()).map(|_| what)
+                    run_line(cli, login, Some(dir), &remove_legacy_local_args()).map(|_| what)
                 }
             }
             McpStep::AddUser => match api {
@@ -186,7 +219,7 @@ pub fn apply_registration(
                     add_user_command("<path to embarch-api>")
                 )),
                 Some(api) if dry_run => Ok(format!("would register `{MCP_SERVER_NAME}` at user scope: {}", add_user_command(&api.display().to_string()))),
-                Some(api) => run_line(cli, config_dir, None, &add_user_args(api))
+                Some(api) => run_line(cli, login, None, &add_user_args(api))
                     .map(|_| format!("registered `{MCP_SERVER_NAME}` at user scope, with no --config: it finds each repo's embarch/embarch.toml from the session's folder")),
             },
             McpStep::UserPresent { pinned: None } => Ok(format!("`{MCP_SERVER_NAME}` is already registered at user scope")),
@@ -273,7 +306,7 @@ mod tests {
         );
     }
 
-    type Call = (Option<PathBuf>, Option<PathBuf>, String);
+    type Call = (Login, Option<PathBuf>, String);
 
     struct Record {
         calls: RefCell<Vec<Call>>,
@@ -281,9 +314,9 @@ mod tests {
     }
 
     impl Cli for Record {
-        fn claude(&self, config_dir: Option<&Path>, cwd: Option<&Path>, args: &[String]) -> std::io::Result<Out> {
-            self.calls.borrow_mut().push((config_dir.map(Path::to_path_buf), cwd.map(Path::to_path_buf), args.join(" ")));
-            Ok(Out { ok: self.ok, text: "said no".into() })
+        fn claude(&self, login: &Login, cwd: Option<&Path>, args: &[String]) -> std::io::Result<Out> {
+            self.calls.borrow_mut().push((login.clone(), cwd.map(Path::to_path_buf), args.join(" ")));
+            Ok(Out { ok: self.ok, text: "said no".into(), stdout: String::new() })
         }
     }
 
@@ -291,13 +324,14 @@ mod tests {
     fn applying_removes_in_the_entrys_folder_and_adds_at_user_scope_in_the_given_login() {
         let rec = Record { calls: RefCell::new(vec![]), ok: true };
         let steps = vec![McpStep::RemoveLegacyLocal { dir: PathBuf::from("/r/app") }, McpStep::AddUser];
-        let lines = apply_registration(&rec, Some(Path::new("/c/a")), &steps, Some(Path::new("/b/embarch-api")), false);
+        let login = Login::Dir(PathBuf::from("/c/a"));
+        let lines = apply_registration(&rec, &login, &steps, Some(Path::new("/b/embarch-api")), false);
         assert!(lines.iter().all(Result::is_ok), "{lines:?}");
         assert_eq!(
             *rec.calls.borrow(),
             vec![
-                (Some(PathBuf::from("/c/a")), Some(PathBuf::from("/r/app")), "mcp remove --scope local embarch".to_string()),
-                (Some(PathBuf::from("/c/a")), None, "mcp add --scope user embarch-api -- /b/embarch-api".to_string()),
+                (login.clone(), Some(PathBuf::from("/r/app")), "mcp remove --scope local embarch".to_string()),
+                (login.clone(), None, "mcp add --scope user embarch-api -- /b/embarch-api".to_string()),
             ]
         );
     }
@@ -305,9 +339,9 @@ mod tests {
     #[test]
     fn a_dry_run_or_a_missing_binary_runs_nothing() {
         let rec = Record { calls: RefCell::new(vec![]), ok: true };
-        let lines = apply_registration(&rec, None, &[McpStep::AddUser], Some(Path::new("/b/embarch-api")), true);
+        let lines = apply_registration(&rec, &Login::Inherit, &[McpStep::AddUser], Some(Path::new("/b/embarch-api")), true);
         assert!(lines[0].as_ref().unwrap().starts_with("would register"));
-        let lines = apply_registration(&rec, None, &[McpStep::AddUser], None, false);
+        let lines = apply_registration(&rec, &Login::Inherit, &[McpStep::AddUser], None, false);
         assert!(lines[0].as_ref().unwrap_err().contains("claude mcp add --scope user embarch-api -- <path to embarch-api>"));
         assert!(rec.calls.borrow().is_empty());
     }
@@ -315,7 +349,7 @@ mod tests {
     #[test]
     fn a_failed_command_is_an_error_naming_it() {
         let rec = Record { calls: RefCell::new(vec![]), ok: false };
-        let lines = apply_registration(&rec, None, &[McpStep::AddUser], Some(Path::new("/b/embarch-api")), false);
+        let lines = apply_registration(&rec, &Login::Inherit, &[McpStep::AddUser], Some(Path::new("/b/embarch-api")), false);
         assert_eq!(lines[0].as_ref().unwrap_err(), "`claude mcp add --scope user embarch-api -- /b/embarch-api` exited non-zero (said no)");
     }
 }

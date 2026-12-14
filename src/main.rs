@@ -6,6 +6,7 @@
 //! and dogfooding the guide are what remains.
 
 mod agent;
+mod agent_layer;
 mod agent_run;
 mod claude_cli;
 mod config;
@@ -168,6 +169,20 @@ enum Command {
         /// elevation is needed — and change nothing (decision 21).
         #[arg(long, conflicts_with = "uninstall")]
         dry_run: bool,
+
+        #[arg(
+            long = "claude-config",
+            value_name = "DIR",
+            help = "A Claude Code login folder (a CLAUDE_CONFIG_DIR) to give the suite's plugins, the embarch-api MCP server and the permission split; repeatable, and recorded, so every later setup, uninstall and doctor covers it. With none given and none recorded: $CLAUDE_CONFIG_DIR, else the CLI's default login"
+        )]
+        claude_config: Vec<PathBuf>,
+
+        #[arg(
+            long,
+            conflicts_with_all = ["host", "dev_bench_repo"],
+            help = "Run only the Claude Code agent-layer step (marketplace, plugins, MCP server, permission split) for the recorded and given logins; install no binary, touch no service. With --uninstall: remove only what that step recorded"
+        )]
+        agent_layer_only: bool,
     },
 
     /// Integrate the firmware repo in the current directory: scaffold
@@ -330,11 +345,15 @@ async fn main() {
 
     let code = match cli.command {
         Command::Status { json, host, port, config } => status(json, host.as_deref(), port, config.as_deref()).await,
-        Command::Setup { host, port, uninstall, dev_bench_repo, dry_run } => {
-            if uninstall {
+        Command::Setup { host, port, uninstall, dev_bench_repo, dry_run, claude_config, agent_layer_only } => {
+            if uninstall && agent_layer_only {
+                setup::uninstall_agent_layer()
+            } else if uninstall {
                 setup::uninstall()
+            } else if agent_layer_only {
+                setup::agent_layer_only(&claude_config, dry_run)
             } else {
-                setup::setup(host.as_deref(), port, dev_bench_repo.as_deref(), dry_run).await
+                setup::setup(host.as_deref(), port, dev_bench_repo.as_deref(), &claude_config, dry_run).await
             }
         }
         Command::VerifyRelease { dir, trusted_root, refresh_trust_root } => {

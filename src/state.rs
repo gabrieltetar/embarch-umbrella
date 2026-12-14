@@ -73,6 +73,8 @@ pub struct State {
     /// field defaults: a file written before it existed loads with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub registered_repos: Vec<RegisteredRepo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_logins: Vec<crate::agent_layer::AgentLogin>,
 }
 
 /// One repo `embarch init` registered.
@@ -222,6 +224,7 @@ mod tests {
             deploy_cargo_exe: None,
             deploy_dev_core_pid: Some(4242),
             registered_repos: vec![],
+            agent_logins: vec![],
         };
         let text = toml::to_string_pretty(&state).unwrap();
         // Match the key, not the substring — `topology = "wsl-host"` contains

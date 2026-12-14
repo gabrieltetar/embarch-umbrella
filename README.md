@@ -65,7 +65,7 @@ cargo test
 
 ## Claude Code plugins
 
-This repo is also the suite's `embarch` plugin marketplace ([`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json)): `embarch-desk` and `embarch-promptu`, each from the `plugin/` folder of its own repo. `embarch-chat`'s commands and skill moved into the bench plugin, `embarch-api`.
+This repo is also the suite's `embarch` plugin marketplace ([`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json)): `embarch-api` (the bench plugin), `embarch-atlas`, `embarch-desk` and `embarch-promptu`, each from the `plugin/` folder of its own repo. `embarch setup` adds it to every login it is told about (`--claude-config DIR`, repeatable and recorded) and installs the plugins whose binaries it finds; `--agent-layer-only` does just that step.
 
 ```sh
 claude plugin marketplace add gabrieltetar/embarch-umbrella

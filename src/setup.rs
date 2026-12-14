@@ -11,6 +11,8 @@ use anyhow::{Context, Result};
 
 use embarch_topology::software::TopologyClass;
 
+use crate::agent_layer;
+use crate::claude_cli;
 use crate::desk;
 use crate::env;
 use crate::install;
@@ -170,14 +172,35 @@ struct Locations {
     /// real `embarch-desk` and `claude` on the machine running it.
     desk: Option<Located>,
     ui: Option<Located>,
-    claude: Option<PathBuf>,
     runner: Box<dyn desk::Runner>,
     wsl: wsl_keepalive::Site,
     windows: Box<dyn wsl_keepalive::Host>,
+    agent: AgentInputs,
+}
+
+#[derive(Default)]
+struct AgentInputs {
+    cli: Option<Box<dyn claude_cli::Cli>>,
+    given: Vec<PathBuf>,
+    env_config_dir: Option<PathBuf>,
+    atlas: bool,
+    promptu: bool,
+}
+
+impl AgentInputs {
+    fn from_env(given: &[PathBuf]) -> Self {
+        AgentInputs {
+            cli: locate::locate_claude().map(|program| Box::new(claude_cli::Real { program }) as Box<dyn claude_cli::Cli>),
+            given: given.to_vec(),
+            env_config_dir: std::env::var_os(claude_cli::CONFIG_DIR_ENV).filter(|v| !v.is_empty()).map(PathBuf::from),
+            atlas: locate::on_path("embarch-atlas").is_some(),
+            promptu: locate::on_path("promptu").is_some(),
+        }
+    }
 }
 
 impl Locations {
-    fn from_env() -> Self {
+    fn from_env(claude_configs: &[PathBuf]) -> Self {
         Locations {
             source_dir: std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)),
             bin_dir: install::canonical_bin_dir().ok(),
@@ -185,12 +208,65 @@ impl Locations {
             state_path: state::state_path().ok(),
             desk: locate::locate_desk(),
             ui: locate::locate_ui(),
-            claude: locate::locate_claude(),
             runner: Box::new(desk::Real),
             wsl: wsl_keepalive::Site::detect(),
             windows: Box::new(wsl_keepalive::Real),
+            agent: AgentInputs::from_env(claude_configs),
         }
     }
+
+    fn plugins_dir(&self) -> Option<PathBuf> {
+        self.bin_dir.as_ref().and_then(|b| b.parent()).map(|root| root.join("plugins"))
+    }
+
+    fn installed_api(&self) -> Option<PathBuf> {
+        self.bin_dir
+            .as_ref()
+            .map(|b| b.join(locate::native_name("embarch-api")))
+            .filter(|p| p.is_file())
+            .or_else(|| locate::locate_api(None).map(|l| l.path))
+    }
+}
+
+fn wanted_plugins(loc: &Locations, api: Option<&std::path::Path>) -> Vec<agent_layer::Wanted<'static>> {
+    let missing = |found: bool, what: &str| (!found).then(|| format!("{what} not found"));
+    vec![
+        agent_layer::Wanted { id: agent_layer::BENCH, missing: missing(api.is_some(), "embarch-api") },
+        agent_layer::Wanted { id: agent_layer::DESK, missing: missing(loc.desk.is_some(), "embarch-desk") },
+        agent_layer::Wanted { id: agent_layer::ATLAS, missing: missing(loc.agent.atlas, "embarch-atlas") },
+        agent_layer::Wanted { id: agent_layer::PROMPTU, missing: missing(loc.agent.promptu, "promptu") },
+    ]
+}
+
+fn agent_layer_step(loc: &Locations, recorded: &[agent_layer::AgentLogin], dry_run: bool) -> (Vec<agent_layer::AgentLogin>, bool) {
+    let mut records = recorded.to_vec();
+    println!("\nClaude Code agent layer (plugins, the embarch-api MCP server):");
+    let Some(cli) = loc.agent.cli.as_deref() else {
+        println!("  skipped — `claude` is not on PATH; once it is, re-run `embarch setup`");
+        return (records, false);
+    };
+    let Some(home) = loc.home.clone().or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from)) else {
+        println!("  skipped — neither HOME nor USERPROFILE is set");
+        return (records, false);
+    };
+    let logins = agent_layer::resolve_logins(&loc.agent.given, recorded, loc.agent.env_config_dir.as_deref());
+    let plugins_dir = loc.plugins_dir();
+    let source = agent_layer::release_marketplace(plugins_dir.as_deref());
+    let managed_root = plugins_dir.as_deref().and_then(std::path::Path::parent);
+    let api = loc.installed_api();
+    let wanted = wanted_plugins(loc, api.as_deref());
+    let mut failed = false;
+    for login in &logins {
+        let seen = agent_layer::read_seen(&agent_layer::files_for(login, &home));
+        let actions = agent_layer::plan(&seen, &source, managed_root, &wanted, api.as_deref());
+        let lines = if dry_run {
+            agent_layer::apply(cli, login, &actions, api.as_deref(), true, &mut agent_layer::AgentLogin::default())
+        } else {
+            agent_layer::apply(cli, login, &actions, api.as_deref(), false, agent_layer::record_for(&mut records, login))
+        };
+        failed |= agent_layer::render(login, &lines);
+    }
+    (records, failed)
 }
 
 /// Decision 28's install — copy this platform's binaries to the canonical
@@ -240,14 +316,66 @@ fn install_this_platform(loc: &Locations, dry_run: bool) -> Vec<PathBuf> {
     }
 }
 
-pub async fn setup(host: Option<&str>, port: u16, dev_bench_repo: Option<&std::path::Path>, dry_run: bool) -> i32 {
-    let loc = Locations::from_env();
+pub async fn setup(
+    host: Option<&str>,
+    port: u16,
+    dev_bench_repo: Option<&std::path::Path>,
+    claude_configs: &[PathBuf],
+    dry_run: bool,
+) -> i32 {
+    let loc = Locations::from_env(claude_configs);
     let previously_saved = state::load();
     // Every detection step runs identically in both modes — that, not the
     // early return, is what decision 21 actually asks for: one detection
     // path, described or executed, never a second implementation of it.
     let plan = make_plan(host, port).await;
     apply_plan(plan, previously_saved, dev_bench_repo, &loc, dry_run)
+}
+
+fn uninstall_agent_layer_from(saved: &State) -> bool {
+    if saved.agent_logins.is_empty() {
+        return true;
+    }
+    println!("\nClaude Code agent layer:");
+    let Some(program) = locate::locate_claude() else {
+        eprintln!("  `claude` is not on PATH, so nothing setup added to a login was removed");
+        return false;
+    };
+    let cli = claude_cli::Real { program };
+    let mut remaining = Vec::new();
+    for record in &saved.agent_logins {
+        let lines = agent_layer::uninstall(&cli, record);
+        if agent_layer::render(&record.login(), &lines) {
+            remaining.push(record.clone());
+        }
+    }
+    let ok = remaining.is_empty();
+    if let Err(e) = state::save(&State { agent_logins: remaining, ..saved.clone() }) {
+        eprintln!("Could not record the agent layer's removal: {e:#}");
+        return false;
+    }
+    ok
+}
+
+pub fn uninstall_agent_layer() -> i32 {
+    i32::from(!uninstall_agent_layer_from(&state::load()))
+}
+
+pub fn agent_layer_only(claude_configs: &[PathBuf], dry_run: bool) -> i32 {
+    let loc = Locations::from_env(claude_configs);
+    let previously_saved = state::load();
+    let (agent_logins, failed) = agent_layer_step(&loc, &previously_saved.agent_logins, dry_run);
+    match (&loc.state_path, dry_run) {
+        (_, true) => println!("\n--dry-run: nothing above was done."),
+        (Some(p), false) => {
+            if let Err(e) = state::save_to(p, &State { agent_logins, ..previously_saved }) {
+                println!("Could not save state: {e:#}");
+                return 1;
+            }
+        }
+        (None, false) => println!("Could not save state: no config directory (no APPDATA, XDG_CONFIG_HOME, or HOME set)"),
+    }
+    i32::from(failed)
 }
 
 /// Everything `setup` does once detection has concluded. The single place
@@ -369,13 +497,7 @@ fn apply_plan(
 
     // Decision 58: the desk is optional, so it comes after Core and never
     // stops the run; a failed step is reported and makes the exit non-zero.
-    let desk_steps = desk::install(
-        loc.desk.as_ref(),
-        loc.claude.as_deref(),
-        cfg!(target_os = "linux"),
-        dry_run,
-        loc.runner.as_ref(),
-    );
+    let desk_steps = desk::install(loc.desk.as_ref(), cfg!(target_os = "linux"), dry_run, loc.runner.as_ref());
     if desk::report("embarch-desk:", &desk_steps, dry_run) {
         install_failed = true;
     }
@@ -389,6 +511,9 @@ fn apply_plan(
     if !keepalive_steps.is_empty() && desk::report("WSL keep-alive:", &keepalive_steps, dry_run) {
         install_failed = true;
     }
+
+    let (agent_logins, agent_failed) = agent_layer_step(loc, &previously_saved.agent_logins, dry_run);
+    install_failed |= agent_failed;
 
     let dev_bench_repo_path = dev_bench_repo
         .map(std::path::Path::to_path_buf)
@@ -423,6 +548,7 @@ fn apply_plan(
         // `init`'s registry is its own (decision 65); carried through for the
         // same reason.
         registered_repos: previously_saved.registered_repos,
+        agent_logins,
     };
     match (&loc.state_path, dry_run) {
         (Some(p), true) => println!(
@@ -492,12 +618,11 @@ pub fn uninstall() -> i32 {
     }
 
     // Before the install undo: the desk's unit names a binary that undo deletes.
-    let desk_steps = desk::uninstall(
-        locate::locate_desk().as_ref(),
-        locate::locate_claude().as_deref(),
-        cfg!(target_os = "linux"),
-        &desk::Real,
-    );
+    if !uninstall_agent_layer_from(&saved) {
+        failed.push("agent layer");
+    }
+
+    let desk_steps = desk::uninstall(locate::locate_desk().as_ref(), cfg!(target_os = "linux"), &desk::Real);
     if desk::report("embarch-desk:", &desk_steps, false) {
         failed.push("desk");
     }
@@ -1013,7 +1138,7 @@ mod tests {
             state_path: Some(sandbox.join("config").join("umbrella.toml")),
             desk: None,
             ui: None,
-            claude: None,
+            agent: AgentInputs::default(),
             runner: Box::new(desk::Real),
             wsl: wsl_keepalive::Site::NotWsl,
             windows: Box::new(wsl_keepalive::Real),
@@ -1094,7 +1219,7 @@ mod tests {
             state_path: Some(state_path.clone()),
             desk: None,
             ui: None,
-            claude: None,
+            agent: AgentInputs::default(),
             runner: Box::new(desk::Real),
             wsl: wsl_keepalive::Site::NotWsl,
             windows: Box::new(wsl_keepalive::Real),
@@ -1132,7 +1257,7 @@ mod tests {
             state_path: Some(state_path.clone()),
             desk: None,
             ui: None,
-            claude: None,
+            agent: AgentInputs::default(),
             runner: Box::new(desk::Real),
             wsl: wsl_keepalive::Site::NotWsl,
             windows: Box::new(wsl_keepalive::Real),

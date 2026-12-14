@@ -191,7 +191,7 @@ fn choose_api(
     Some(Located { path, found_by, windows_exe_from_wsl2: false })
 }
 
-fn on_path(stem: &str) -> Option<Located> {
+pub(crate) fn on_path(stem: &str) -> Option<Located> {
     let path_var = std::env::var("PATH").ok()?;
     let name = native_name(stem);
     path_dirs(&path_var, cfg!(windows))

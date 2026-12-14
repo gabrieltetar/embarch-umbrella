@@ -655,7 +655,7 @@ fn register_mcp(repo: &Path, dry_run: bool) {
     let steps = mcp_steps(repo);
     let api = locate::locate_api(None).map(|l| l.path);
     let lines = match locate::locate_claude() {
-        Some(program) => claude_cli::apply_registration(&claude_cli::Real { program }, None, &steps, api.as_deref(), dry_run),
+        Some(program) => claude_cli::apply_registration(&claude_cli::Real { program }, &claude_cli::Login::Inherit, &steps, api.as_deref(), dry_run),
         None => vec![Err(format!(
             "`claude` is not on PATH; once it is, run: {}",
             claude_cli::add_user_command(&api.map(|a| a.display().to_string()).unwrap_or_else(|| "<path to embarch-api>".into()))
@@ -682,7 +682,7 @@ fn unregister_legacy_mcp(repo: &Path) {
         println!("`claude` is not on PATH; remove the old registration from the repo with: claude {}", claude_cli::remove_legacy_local_args().join(" "));
         return;
     };
-    for line in claude_cli::apply_registration(&claude_cli::Real { program }, None, &steps, None, false) {
+    for line in claude_cli::apply_registration(&claude_cli::Real { program }, &claude_cli::Login::Inherit, &steps, None, false) {
         match line {
             Ok(l) => println!("{l}"),
             Err(l) => println!("Could not unregister it — {l}"),

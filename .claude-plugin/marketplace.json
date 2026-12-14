@@ -6,6 +6,24 @@
   },
   "plugins": [
     {
+      "name": "embarch-api",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/gabrieltetar/embarch-api.git",
+        "path": "plugin"
+      },
+      "description": "EmbArch's bench policy: hook rules that keep hand-run flash, probe and console tools off the probe Core owns, the standing policy at session start, the embarch-hil and build-flash-verify skills, and the repo-setup commands. Needs embarch-api on PATH."
+    },
+    {
+      "name": "embarch-atlas",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/gabrieltetar/embarch-atlas.git",
+        "path": "plugin"
+      },
+      "description": "EmbArch's hardware atlas: its four skills, the hand-read hook and the hand-build rule. Needs the embarch-atlas command on PATH."
+    },
+    {
       "name": "embarch-desk",
       "source": {
         "source": "git-subdir",
